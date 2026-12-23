@@ -1,0 +1,4190 @@
+import * as THREE from 'three';
+import type { InfiniteCityManager } from './cityChunks';
+import type { ProceduralAudioEngine, VehicleAudioClass } from './proceduralAudio';
+import {
+  createAeroCanardGeo,
+  createBuggyFenderFlareGeo,
+  createCurvedCabinGlassGeo,
+  createDeltaJetHullGeo,
+  createDuctedFanGeo,
+  createGunshipHullGeo,
+  createHoverSpeederHullGeo,
+  createHumanoidChestGeo,
+  createHumanoidHelmetGeo,
+  createSecurityDroneBodyGeo,
+  createSportsSedanGeos,
+  createTacticalBuggyHullGeo,
+  createTwinBoomShuttleHullGeo,
+  createWheelGeometry,
+  normalizeGeo,
+} from './proceduralGeometry';
+
+export type WeaponId = 0 | 1 | 2 | 3;
+export type DifficultyId = 'easy' | 'normal' | 'hard';
+export type VehicleClassId = 'interceptor' | 'tank' | 'bike' | 'sedan' | 'buggy' | 'striker';
+export type SpecialAbilityId = 'bullet_time' | 'driving_focus' | 'rage_mode';
+export type MissionKind = 'deliver' | 'hunt' | 'heist';
+
+export interface SpecialAbilityConfig {
+  id: SpecialAbilityId;
+  charName: string;
+  label: string;
+  shortDesc: string;
+  color: string;
+  drainRate: number;
+  regenRate: number;
+}
+
+export const SPECIAL_ABILITY_CONFIGS: Record<SpecialAbilityId, SpecialAbilityConfig> = {
+  bullet_time: {
+    id: 'bullet_time',
+    charName: 'Michael-X',
+    label: 'Bullet Time',
+    shortDesc: 'Waktu lambat 0.35× untuk menembak akurat',
+    color: '#38bdf8',
+    drainRate: 24,
+    regenRate: 9,
+  },
+  driving_focus: {
+    id: 'driving_focus',
+    charName: 'Franklin-V',
+    label: 'Driving Focus',
+    shortDesc: 'Slow-mo 0.45× & belokan kendaraan ekstra tajam',
+    color: '#4ade80',
+    drainRate: 22,
+    regenRate: 10,
+  },
+  rage_mode: {
+    id: 'rage_mode',
+    charName: 'Trevor-Z',
+    label: 'Rage Mode',
+    shortDesc: 'Damage 2× & tahan serangan 50%',
+    color: '#fb923c',
+    drainRate: 26,
+    regenRate: 8.5,
+  },
+};
+
+export const SPECIAL_ORDER: SpecialAbilityId[] = ['bullet_time', 'driving_focus', 'rage_mode'];
+
+export interface MissionSnapshot {
+  kind: MissionKind;
+  title: string;
+  detail: string;
+  progress: number;
+  target: number;
+  reward: number;
+  waypointX: number;
+  waypointZ: number;
+  distanceM: number;
+}
+
+export interface DifficultyConfig {
+  id: DifficultyId;
+  label: string;
+  enemyHpMult: number;
+  enemyDmgMult: number;
+  fireIntervalMult: number;
+  aggroRange: number;
+  shieldRegenRate: number;
+  enemyCountMult: number;
+  color: string;
+}
+
+export const DIFFICULTY_CONFIGS: Record<DifficultyId, DifficultyConfig> = {
+  easy: {
+    id: 'easy',
+    label: 'Easy',
+    enemyHpMult: 0.7,
+    enemyDmgMult: 0.55,
+    fireIntervalMult: 1.55,
+    aggroRange: 34,
+    shieldRegenRate: 34,
+    enemyCountMult: 0.65,
+    color: '#4ade80',
+  },
+  normal: {
+    id: 'normal',
+    label: 'Normal',
+    enemyHpMult: 1.0,
+    enemyDmgMult: 1.0,
+    fireIntervalMult: 1.0,
+    aggroRange: 46,
+    shieldRegenRate: 22,
+    enemyCountMult: 1.0,
+    color: '#38bdf8',
+  },
+  hard: {
+    id: 'hard',
+    label: 'Hard',
+    enemyHpMult: 1.55,
+    enemyDmgMult: 1.55,
+    fireIntervalMult: 0.68,
+    aggroRange: 62,
+    shieldRegenRate: 14,
+    enemyCountMult: 1.0,
+    color: '#f87171',
+  },
+};
+
+export const DIFFICULTY_ORDER: DifficultyId[] = ['easy', 'normal', 'hard'];
+
+export interface WeaponDef {
+  id: WeaponId;
+  name: string;
+  shortName: string;
+  fireRate: number; // seconds per shot
+  damage: number;
+  color: string;
+  colorHex: number;
+}
+
+export const WEAPONS: WeaponDef[] = [
+  { id: 0, name: 'Pulse Rifle', shortName: 'Pulse', fireRate: 0.12, damage: 22, color: '#22d3ee', colorHex: 0x22d3ee },
+  { id: 1, name: 'Scatter Blaster', shortName: 'Scatter', fireRate: 0.56, damage: 16, color: '#f97316', colorHex: 0xf97316 },
+  { id: 2, name: 'Railgun Sniper', shortName: 'Railgun', fireRate: 0.92, damage: 95, color: '#c084fc', colorHex: 0xc084fc },
+  { id: 3, name: 'Plasma Launcher', shortName: 'Plasma', fireRate: 0.78, damage: 78, color: '#4ade80', colorHex: 0x4ade80 },
+];
+
+export interface VehicleSpec {
+  id: VehicleClassId;
+  name: string;
+  primaryName: string;
+  secondaryName: string;
+  maxSpeed: number;
+  boostSpeed: number;
+  accel: number;
+  turnRate: number;
+  ascendSpeed: number;
+  hoverY: number;
+  maxShield: number;
+  camDist: number;
+  camHeight: number;
+  primaryCooldown: number;
+  secondaryCooldown: number;
+  radius: number;
+  color: string;
+}
+
+export const VEHICLE_SPECS: Record<VehicleClassId, VehicleSpec> = {
+  interceptor: {
+    id: 'interceptor',
+    name: 'Aero-Interceptor VTOL',
+    primaryName: 'Dual Pulse Cannon',
+    secondaryName: 'EMP Burst',
+    maxSpeed: 48,
+    boostSpeed: 78,
+    accel: 42,
+    turnRate: 2.35,
+    ascendSpeed: 28,
+    hoverY: 1.55,
+    maxShield: 135,
+    camDist: 8.6,
+    camHeight: 2.4,
+    primaryCooldown: 0.13,
+    secondaryCooldown: 4.5,
+    radius: 2.15,
+    color: '#22d3ee',
+  },
+  tank: {
+    id: 'tank',
+    name: 'Heavy Gunship',
+    primaryName: '360° Plasma Cannon',
+    secondaryName: 'Homing Missiles',
+    maxSpeed: 34,
+    boostSpeed: 54,
+    accel: 26,
+    turnRate: 1.55,
+    ascendSpeed: 20,
+    hoverY: 1.85,
+    maxShield: 200,
+    camDist: 10.6,
+    camHeight: 3.1,
+    primaryCooldown: 0.65,
+    secondaryCooldown: 5.0,
+    radius: 2.6,
+    color: '#f59e0b',
+  },
+  bike: {
+    id: 'bike',
+    name: 'Hover-Speeder Bike',
+    primaryName: 'Twin Laser Repeaters',
+    secondaryName: 'Turbo Dash',
+    maxSpeed: 54,
+    boostSpeed: 88,
+    accel: 58,
+    turnRate: 3.05,
+    ascendSpeed: 32,
+    hoverY: 1.45,
+    maxShield: 105,
+    camDist: 6.4,
+    camHeight: 1.9,
+    primaryCooldown: 0.11,
+    secondaryCooldown: 3.0,
+    radius: 1.25,
+    color: '#e879f9',
+  },
+  sedan: {
+    id: 'sedan',
+    name: 'Neo-Cab Sedan',
+    primaryName: 'Dual Hood Blasters',
+    secondaryName: 'Nitro Surge',
+    maxSpeed: 42,
+    boostSpeed: 68,
+    accel: 36,
+    turnRate: 2.15,
+    ascendSpeed: 22,
+    hoverY: 0.78,
+    maxShield: 125,
+    camDist: 7.4,
+    camHeight: 2.25,
+    primaryCooldown: 0.16,
+    secondaryCooldown: 3.8,
+    radius: 1.75,
+    color: '#facc15',
+  },
+  buggy: {
+    id: 'buggy',
+    name: 'Strike Buggy',
+    primaryName: 'Roof Autocannon',
+    secondaryName: 'Shockwave Slam',
+    maxSpeed: 46,
+    boostSpeed: 72,
+    accel: 44,
+    turnRate: 2.65,
+    ascendSpeed: 24,
+    hoverY: 0.92,
+    maxShield: 165,
+    camDist: 7.6,
+    camHeight: 2.35,
+    primaryCooldown: 0.14,
+    secondaryCooldown: 4.2,
+    radius: 1.85,
+    color: '#4ade80',
+  },
+  striker: {
+    id: 'striker',
+    name: 'Valkyrie Shuttle',
+    primaryName: 'Twin Plasma Lance',
+    secondaryName: 'EMP Pulse',
+    maxSpeed: 44,
+    boostSpeed: 74,
+    accel: 32,
+    turnRate: 1.85,
+    ascendSpeed: 28,
+    hoverY: 1.7,
+    maxShield: 185,
+    camDist: 9.8,
+    camHeight: 2.85,
+    primaryCooldown: 0.24,
+    secondaryCooldown: 4.6,
+    radius: 2.4,
+    color: '#93c5fd',
+  },
+};
+
+export interface FloatingDamage {
+  id: number;
+  amount: number;
+  sx: number; // 0..1 screen X
+  sy: number; // 0..1 screen Y
+  color: string;
+  isKill: boolean;
+  life: number;
+}
+
+export interface RadarBlip {
+  x: number;
+  z: number;
+  kind: 'vehicle' | 'drone_patrol' | 'drone_aggro' | 'robot_patrol' | 'robot_aggro' | 'hp' | 'shield' | 'mission' | 'briefcase';
+  policeCone?: boolean;
+  yaw?: number;
+}
+
+export interface CombatSnapshot {
+  difficulty: DifficultyId;
+  weaponId: WeaponId;
+  hp: number;
+  maxHp: number;
+  shield: number;
+  maxShield: number;
+  streak: number;
+  isDead: boolean;
+  activeVehicle: VehicleClassId | null;
+  vehicleSpeedKmh: number;
+  vehicleAltitudeM: number;
+  secondaryReady: number; // 0..1
+  nearbyVehicleName: string | null;
+  nearbyVehicleId: VehicleClassId | null;
+  hitmarkerActive: boolean;
+  hitmarkerKill: boolean;
+  damageFlash: number; // 0..1
+  damageNumbers: FloatingDamage[];
+  isAds: boolean;
+  adsZoom: 1 | 2 | 4;
+  spawnProtectionLeft: number;
+  // Core city gameplay state
+  cash: number;
+  wantedStars: number; // 0..5
+  wantedEvading: boolean;
+  wantedEvadePct: number; // 0..1
+  specialId: SpecialAbilityId;
+  specialEnergy: number; // 0..100
+  specialActive: boolean;
+  mission: MissionSnapshot;
+  missionsCompleted: number;
+  stuntsCompleted: number;
+  toastText: string | null;
+  toastColor: string;
+  lastHospitalFee: number;
+  timeScale: number;
+}
+
+interface PilotableVehicle {
+  id: VehicleClassId;
+  spec: VehicleSpec;
+  group: THREE.Group;
+  pos: THREE.Vector3;
+  yaw: number;
+  bank: number;
+  pitch: number;
+  speed: number;
+  velX: number;
+  velY: number;
+  velZ: number;
+  primaryTimer: number;
+  secondaryTimer: number;
+  dashTimer: number;
+  cruiseSpeed: number;
+  thrusterMat: THREE.MeshBasicMaterial;
+  vtolFans: THREE.Object3D[];
+  wheels: { steerPivot: THREE.Object3D; spinMesh: THREE.Object3D; isFront: boolean; radius: number }[];
+  turretYawGroup: THREE.Group;
+  turretPitchGroup: THREE.Group;
+  muzzleAnchors: THREE.Object3D[];
+  trailMesh?: THREE.Mesh;
+}
+
+interface EnemyDrone {
+  active: boolean;
+  group: THREE.Group;
+  rotorGroup: THREE.Group;
+  eyeMat: THREE.MeshBasicMaterial;
+  pos: THREE.Vector3;
+  homeX: number;
+  homeZ: number;
+  patrolAngle: number;
+  hp: number;
+  maxHp: number;
+  phase: 'patrol' | 'aggro';
+  fireCooldown: number;
+  stunTimer: number;
+  bobPhase: number;
+}
+
+interface EnemyRobot {
+  active: boolean;
+  group: THREE.Group;
+  hipL: THREE.Group;
+  hipR: THREE.Group;
+  armL: THREE.Group;
+  armR: THREE.Group;
+  headGroup: THREE.Group;
+  visorMat: THREE.MeshBasicMaterial;
+  pos: THREE.Vector3;
+  homeX: number;
+  homeZ: number;
+  patrolAngle: number;
+  stridePhase: number;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+  phase: 'patrol' | 'aggro';
+  fireCooldown: number;
+  stunTimer: number;
+}
+
+interface Projectile {
+  active: boolean;
+  mesh: THREE.Mesh;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  fromPlayer: boolean;
+  damage: number;
+  splashRadius: number;
+  life: number;
+  homingTargetIdx: number;
+  colorHex: number;
+}
+
+interface PickupOrb {
+  active: boolean;
+  kind: 'hp' | 'shield';
+  mesh: THREE.Mesh;
+  pos: THREE.Vector3;
+  bobPhase: number;
+  respawnTimer: number;
+}
+
+interface ShockRing {
+  active: boolean;
+  mesh: THREE.Mesh;
+  age: number;
+  duration: number;
+  maxScale: number;
+}
+
+interface BeamFx {
+  active: boolean;
+  mesh: THREE.Mesh;
+  age: number;
+  duration: number;
+}
+
+interface BurstParticle {
+  active: boolean;
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  age: number;
+  duration: number;
+}
+
+interface DamagePopInternal {
+  id: number;
+  amount: number;
+  worldPos: THREE.Vector3;
+  color: string;
+  isKill: boolean;
+  age: number;
+  duration: number;
+}
+
+const MAX_DRONES = 18;
+const MAX_ROBOTS = 10;
+const MAX_PROJECTILES = 84;
+const MAX_PICKUPS = 20;
+const MAX_RINGS = 10;
+const MAX_BEAMS = 6;
+const MAX_PARTICLES = 72;
+const GTA_SAVE_KEY = 'neo_metropolis_gta_save_v1';
+
+const _tmpVec = new THREE.Vector3();
+const _tmpVec2 = new THREE.Vector3();
+const _tmpDir = new THREE.Vector3();
+const _projVec = new THREE.Vector3();
+const _aimPoint = new THREE.Vector3();
+const _camFwd = new THREE.Vector3();
+const _camPivot = new THREE.Vector3();
+const _turretWorldPos = new THREE.Vector3();
+const _muzzleWorld = new THREE.Vector3();
+
+export class CombatAndVehicleSystem {
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private city: InfiniteCityManager;
+  private audio: ProceduralAudioEngine;
+
+  // Shared Geometries & Materials (strict pool, zero runtime leak)
+  private sharedGeos: THREE.BufferGeometry[] = [];
+  private sharedMats: THREE.Material[] = [];
+
+  // 4 First-Person 3D Viewmodel Weapons
+  private weaponMount = new THREE.Group();
+  private weaponModels: THREE.Group[] = [];
+  private muzzleLight: THREE.Mesh;
+  private muzzleTimer = 0;
+  private activeWeapon: WeaponId = 0;
+  private weaponCooldown = 0;
+  private recoilKick = 0;
+  private swayTime = 0;
+  private isAds = false;
+  private adsBlend = 0;
+
+  // 3 Pilotable Combat Vehicle Instances (spawn 4 around city, cycling nearest)
+  private vehicles: PilotableVehicle[] = [];
+  private activeVehicle: PilotableVehicle | null = null;
+  private nearbyVehicle: PilotableVehicle | null = null;
+
+  // Pooled AI Drones & Ground Combat Robots
+  private drones: EnemyDrone[] = [];
+  private robots: EnemyRobot[] = [];
+  private droneCap = MAX_DRONES;
+  private robotCap = MAX_ROBOTS;
+  private difficulty: DifficultyId = 'normal';
+
+  // Pooled VFX & Pickups
+  private projectiles: Projectile[] = [];
+  private pickups: PickupOrb[] = [];
+  private rings: ShockRing[] = [];
+  private beams: BeamFx[] = [];
+  private particles: BurstParticle[] = [];
+
+  // Survival State
+  private hp = 100;
+  private maxHp = 100;
+  private shield = 100;
+  private maxShield = 100;
+  private timeSinceHit = 10;
+  private isDead = false;
+  private streak = 0;
+  private hitmarkerTimer = 0;
+  private hitmarkerKill = false;
+  private damageFlash = 0;
+
+  // Floating damage popups
+  private damagePops: DamagePopInternal[] = [];
+  private nextPopId = 1;
+
+  // Camera shake & Spawn Protection timer mirror
+  private shakeIntensity = 0;
+  private lastSpawnProtectionLeft = 0;
+
+  // === City Gameplay Systems: Wanted 5★, Cash $, Specials, Missions, Briefcases, Stunt Jumps ===
+  private cash = 500;
+  private missionsCompleted = 0;
+  private stuntsCompleted = 0;
+  private lastHospitalFee = 0;
+
+  private wantedHeat = 0; // 0..500 (100 per star)
+  private wantedStars = 0; // 0..5
+  private wantedEvading = false;
+  private wantedEvadeTimer = 0;
+  private wantedEvadeDuration = 12;
+
+  private specialId: SpecialAbilityId = 'bullet_time';
+  private specialEnergy = 100;
+  private specialActive = false;
+  private wheelSlowMo = false;
+  private stuntSlowTimer = 0;
+  private vehicleAirTime = 0;
+  private stuntLaunchSpeed = 0;
+
+  private toastText: string | null = null;
+  private toastColor = '#facc15';
+  private toastTimer = 0;
+
+  private missionKind: MissionKind = 'deliver';
+  private missionProgress = 0;
+  private missionTarget = 1;
+  private missionReward = 1500;
+  private missionTitle = 'Kirim Kendaraan Curian';
+  private missionDetail = 'Curi kendaraan & capai titik GPS magenta';
+  private waypoint = new THREE.Vector3(64, 0, -64);
+  private missionBeacon: THREE.Group;
+  private briefcases: { active: boolean; pos: THREE.Vector3; mesh: THREE.Mesh }[] = [];
+
+  constructor(
+    scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+    city: InfiniteCityManager,
+    audio: ProceduralAudioEngine,
+    initialDroneCap: number
+  ) {
+    this.scene = scene;
+    this.camera = camera;
+    this.city = city;
+    this.audio = audio;
+    this.droneCap = THREE.MathUtils.clamp(initialDroneCap, 0, MAX_DRONES);
+
+    // Attach 3D viewmodel weapon mount directly to camera
+    this.camera.add(this.weaponMount);
+    this.scene.add(this.camera);
+
+    const muzzleGeo = new THREE.SphereGeometry(0.085, 8, 6);
+    const muzzleMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(3.5, 3.2, 2.2),
+      transparent: true,
+      opacity: 0.95,
+    });
+    this.sharedGeos.push(muzzleGeo);
+    this.sharedMats.push(muzzleMat);
+    this.muzzleLight = new THREE.Mesh(muzzleGeo, muzzleMat);
+    this.muzzleLight.visible = false;
+    this.weaponMount.add(this.muzzleLight);
+
+    this.missionBeacon = this.buildMissionBeacon();
+    this.buildBriefcasePool();
+    this.loadProgress();
+    this.buildViewmodelWeapons();
+    this.buildVehicles();
+    this.buildDronePool();
+    this.buildRobotPool();
+    this.buildProjectileAndFxPools();
+    this.buildPickupPool();
+    this.spawnInitialAroundPlayer(new THREE.Vector3(0, 1.7, 16));
+    this.startMission('deliver', new THREE.Vector3(0, 1.7, 16));
+  }
+
+  private loadProgress() {
+    try {
+      const raw = localStorage.getItem(GTA_SAVE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Partial<{
+        cash: number;
+        missionsCompleted: number;
+        stuntsCompleted: number;
+      }>;
+      if (typeof parsed.cash === 'number' && Number.isFinite(parsed.cash)) {
+        this.cash = Math.max(0, Math.round(parsed.cash));
+      }
+      if (typeof parsed.missionsCompleted === 'number') {
+        this.missionsCompleted = Math.max(0, Math.round(parsed.missionsCompleted));
+      }
+      if (typeof parsed.stuntsCompleted === 'number') {
+        this.stuntsCompleted = Math.max(0, Math.round(parsed.stuntsCompleted));
+      }
+    } catch {
+      // Ignore storage failures
+    }
+  }
+
+  private saveProgress() {
+    try {
+      localStorage.setItem(
+        GTA_SAVE_KEY,
+        JSON.stringify({
+          cash: this.cash,
+          missionsCompleted: this.missionsCompleted,
+          stuntsCompleted: this.stuntsCompleted,
+        })
+      );
+    } catch {
+      // Ignore storage failures
+    }
+  }
+
+  private showToast(text: string, color = '#facc15', duration = 3.2) {
+    this.toastText = text;
+    this.toastColor = color;
+    this.toastTimer = duration;
+  }
+
+  private buildMissionBeacon(): THREE.Group {
+    const grp = new THREE.Group();
+    const beamGeo = this.trackGeo(new THREE.CylinderGeometry(1.1, 3.2, 65, 16, 1, true));
+    const beamMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xe879f9,
+        transparent: true,
+        opacity: 0.28,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    const beam = new THREE.Mesh(beamGeo, beamMat);
+    beam.position.y = 32.5;
+    const ringGeo = this.trackGeo(new THREE.TorusGeometry(4.2, 0.28, 6, 28));
+    ringGeo.rotateX(Math.PI / 2);
+    const ringMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xf0abfc }));
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.position.y = 0.4;
+    grp.add(beam, ring);
+    grp.visible = false;
+    this.scene.add(grp);
+    return grp;
+  }
+
+  private buildBriefcasePool() {
+    const geo = this.trackGeo(new THREE.BoxGeometry(0.95, 0.65, 0.28));
+    const mat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xfacc15,
+        emissive: 0xca8a04,
+        emissiveIntensity: 0.9,
+        roughness: 0.28,
+        metalness: 0.72,
+      })
+    );
+    for (let i = 0; i < 3; i++) {
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.briefcases.push({ active: false, pos: new THREE.Vector3(), mesh });
+    }
+  }
+
+  private snapRoadCoord(val: number): number {
+    return Math.round(val / 64) * 64;
+  }
+
+  private startMission(kind: MissionKind, center: THREE.Vector3) {
+    this.missionKind = kind;
+    this.missionProgress = 0;
+    for (const bc of this.briefcases) {
+      bc.active = false;
+      bc.mesh.visible = false;
+    }
+
+    if (kind === 'deliver') {
+      this.missionTarget = 1;
+      this.missionReward = 1500;
+      this.missionTitle = 'Kirim Kendaraan Curian';
+      this.missionDetail = 'Curi kendaraan & capai titik GPS magenta';
+      const dx = (Math.random() < 0.5 ? -1 : 1) * (128 + Math.round(Math.random()) * 64);
+      const dz = (Math.random() < 0.5 ? -1 : 1) * (128 + Math.round(Math.random()) * 64);
+      this.waypoint.set(this.snapRoadCoord(center.x + dx), 0, this.snapRoadCoord(center.z + dz));
+      this.missionBeacon.position.copy(this.waypoint);
+      this.missionBeacon.visible = true;
+    } else if (kind === 'hunt') {
+      this.missionTarget = 3;
+      this.missionReward = 1200;
+      this.missionTitle = 'Operasi Pembersihan';
+      this.missionDetail = 'Lumpuhkan 3 robot atau drone keamanan';
+      this.missionBeacon.visible = false;
+      this.waypoint.set(center.x, 0, center.z);
+    } else {
+      this.missionTarget = 3;
+      this.missionReward = 2000;
+      this.missionTitle = 'Heist Koper Uang';
+      this.missionDetail = 'Ambil 3 koper emas yang tersebar di jalanan';
+      const offsets: [number, number][] = [
+        [64, -32],
+        [-64, -64],
+        [32, 64],
+      ];
+      for (let i = 0; i < 3; i++) {
+        const bx = this.snapRoadCoord(center.x + offsets[i][0]);
+        const bz = this.snapRoadCoord(center.z + offsets[i][1]) + (i === 0 ? -12 : 12);
+        const bc = this.briefcases[i];
+        bc.active = true;
+        bc.pos.set(bx, 1.15, bz);
+        bc.mesh.position.copy(bc.pos);
+        bc.mesh.visible = true;
+      }
+      this.waypoint.copy(this.briefcases[0].pos);
+      this.missionBeacon.position.set(this.waypoint.x, 0, this.waypoint.z);
+      this.missionBeacon.visible = true;
+    }
+  }
+
+  public cycleMission() {
+    const order: MissionKind[] = ['deliver', 'hunt', 'heist'];
+    const next = order[(order.indexOf(this.missionKind) + 1) % order.length];
+    this.startMission(next, this.camera.position);
+    this.showToast(`Misi Baru: ${this.missionTitle}`, '#f0abfc', 2.8);
+  }
+
+  private completeMission() {
+    this.missionsCompleted++;
+    this.cash += this.missionReward;
+    this.saveProgress();
+    this.audio.playCashChime();
+    this.showToast(`MISSION PASSED +$${this.missionReward.toLocaleString()}`, '#facc15', 4.0);
+    const order: MissionKind[] = ['deliver', 'hunt', 'heist'];
+    const next = order[(order.indexOf(this.missionKind) + 1) % order.length];
+    this.startMission(next, this.camera.position);
+  }
+
+  private addHeat(amount: number) {
+    this.wantedHeat = Math.min(500, this.wantedHeat + amount);
+    const newStars = Math.min(5, Math.floor(this.wantedHeat / 100));
+    if (newStars > this.wantedStars) {
+      this.wantedStars = newStars;
+      this.showToast(`WANTED ★${this.wantedStars}`, '#ef4444', 2.4);
+    } else if (this.wantedStars === 0 && this.wantedHeat >= 45) {
+      this.wantedStars = 1;
+      this.wantedHeat = Math.max(this.wantedHeat, 100);
+      this.showToast('WANTED ★1', '#ef4444', 2.4);
+    }
+    this.wantedEvading = false;
+    this.wantedEvadeTimer = 0;
+  }
+
+  public clearWanted(paidBribe = false) {
+    if (this.wantedStars === 0 && this.wantedHeat === 0) return;
+    if (!paidBribe) {
+      const bonus = this.wantedStars * 250;
+      this.cash += bonus;
+      this.saveProgress();
+      this.audio.playCashChime();
+      this.showToast(`LOLOS POLISI +$${bonus.toLocaleString()}`, '#4ade80', 3.4);
+    } else {
+      this.showToast('POLISI DISUAP · WANTED 0★', '#38bdf8', 2.8);
+    }
+    this.wantedHeat = 0;
+    this.wantedStars = 0;
+    this.wantedEvading = false;
+    this.wantedEvadeTimer = 0;
+    for (let i = 0; i < this.droneCap; i++) {
+      this.drones[i].phase = 'patrol';
+      this.drones[i].eyeMat.color.setRGB(0.25, 2.2, 3.6);
+    }
+    for (let i = 0; i < this.robotCap; i++) {
+      this.robots[i].phase = 'patrol';
+      this.robots[i].visorMat.color.setRGB(0.35, 2.2, 3.4);
+    }
+  }
+
+  public setSpecialId(id: SpecialAbilityId) {
+    this.specialId = id;
+    this.specialActive = false;
+    this.showToast(`Karakter: ${SPECIAL_ABILITY_CONFIGS[id].charName} (${SPECIAL_ABILITY_CONFIGS[id].label})`, SPECIAL_ABILITY_CONFIGS[id].color, 2.2);
+  }
+
+  public cycleSpecial() {
+    const next = SPECIAL_ORDER[(SPECIAL_ORDER.indexOf(this.specialId) + 1) % SPECIAL_ORDER.length];
+    this.setSpecialId(next);
+  }
+
+  public toggleSpecial() {
+    if (this.isDead) return;
+    if (this.specialActive) {
+      this.specialActive = false;
+      return;
+    }
+    if (this.specialEnergy < 18) {
+      this.showToast('Energi Special belum cukup!', '#fbbf24', 1.6);
+      return;
+    }
+    this.specialActive = true;
+    this.audio.playSpecialTrigger();
+    this.showToast(
+      `${SPECIAL_ABILITY_CONFIGS[this.specialId].label.toUpperCase()} AKTIF`,
+      SPECIAL_ABILITY_CONFIGS[this.specialId].color,
+      1.8
+    );
+  }
+
+  public setWeaponWheelSlowMo(active: boolean) {
+    this.wheelSlowMo = active;
+  }
+
+  public getTimeScale(): number {
+    if (this.wheelSlowMo) return 0.22;
+    if (this.stuntSlowTimer > 0) return 0.45;
+    if (this.specialActive) {
+      if (this.specialId === 'bullet_time') return 0.35;
+      if (this.specialId === 'driving_focus') return 0.45;
+    }
+    return 1.0;
+  }
+
+  public buyArmor(): boolean {
+    const cost = 200;
+    if (this.cash < cost) {
+      this.showToast('Uang tidak cukup ($200 Armor)', '#f87171', 1.8);
+      return false;
+    }
+    this.cash -= cost;
+    this.shield = this.maxShield;
+    this.saveProgress();
+    this.audio.playPickup(false);
+    this.showToast('ARMOR PENUH (-$200)', '#38bdf8', 2.0);
+    return true;
+  }
+
+  public buyMedkit(): boolean {
+    const cost = 150;
+    if (this.cash < cost) {
+      this.showToast('Uang tidak cukup ($150 Medkit)', '#f87171', 1.8);
+      return false;
+    }
+    this.cash -= cost;
+    this.hp = this.maxHp;
+    this.saveProgress();
+    this.audio.playPickup(true);
+    this.showToast('HEALTH PENUH (-$150)', '#4ade80', 2.0);
+    return true;
+  }
+
+  public bribePolice(): boolean {
+    const cost = 800;
+    if (this.wantedStars === 0) {
+      this.showToast('Tidak sedang dicari polisi', '#94a3b8', 1.8);
+      return false;
+    }
+    if (this.cash < cost) {
+      this.showToast('Uang tidak cukup ($800 Suap)', '#f87171', 1.8);
+      return false;
+    }
+    this.cash -= cost;
+    this.saveProgress();
+    this.audio.playCashChime();
+    this.clearWanted(true);
+    return true;
+  }
+
+  private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
+    this.sharedGeos.push(g);
+    return g;
+  }
+
+  private trackMat<T extends THREE.Material>(m: T): T {
+    this.sharedMats.push(m);
+    return m;
+  }
+
+  private buildViewmodelWeapons() {
+    // Anti-box tactical military finishes: matte polymer, gunmetal steel, OD furniture, glass optics
+    const matteBlack = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x16191e, roughness: 0.62, metalness: 0.45 })
+    );
+    const gunmetal = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x38414b, roughness: 0.34, metalness: 0.88 })
+    );
+    const odPolymer = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x3e4437, roughness: 0.74, metalness: 0.12 })
+    );
+    const lensGlass = this.trackMat(
+      new THREE.MeshPhysicalMaterial({
+        color: 0x0b2538,
+        roughness: 0.05,
+        metalness: 0.35,
+        clearcoat: 1.0,
+        transparent: true,
+        opacity: 0.78,
+      })
+    );
+    const opticDotMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xef4444 }));
+
+    // Extruded ergonomic receiver profile helper
+    const makeReceiver = (len: number, h: number, w: number) => {
+      const s = new THREE.Shape();
+      const hl = len * 0.5;
+      const hh = h * 0.5;
+      s.moveTo(-hl + 0.02, -hh);
+      s.lineTo(hl - 0.02, -hh);
+      s.quadraticCurveTo(hl, -hh, hl, -hh + 0.02);
+      s.lineTo(hl, hh - 0.02);
+      s.quadraticCurveTo(hl, hh, hl - 0.02, hh);
+      s.lineTo(-hl + 0.02, hh);
+      s.quadraticCurveTo(-hl, hh, -hl, hh - 0.02);
+      s.lineTo(-hl, -hh + 0.02);
+      s.quadraticCurveTo(-hl, -hh, -hl + 0.02, -hh);
+      const geo = new THREE.ExtrudeGeometry(s, {
+        depth: w,
+        bevelEnabled: true,
+        bevelThickness: 0.008,
+        bevelSize: 0.006,
+        bevelSegments: 2,
+      });
+      geo.center();
+      geo.rotateY(Math.PI / 2);
+      return this.trackGeo(normalizeGeo(geo));
+    };
+
+    // Ergonomic curved pistol grip
+    const makeGrip = () => {
+      const s = new THREE.Shape();
+      s.moveTo(0, 0);
+      s.lineTo(0.044, 0);
+      s.quadraticCurveTo(0.06, -0.06, 0.072, -0.115);
+      s.lineTo(0.028, -0.12);
+      s.quadraticCurveTo(0.015, -0.06, 0, 0);
+      const g = new THREE.ExtrudeGeometry(s, {
+        depth: 0.032,
+        bevelEnabled: true,
+        bevelThickness: 0.006,
+        bevelSize: 0.004,
+        bevelSegments: 2,
+      });
+      g.center();
+      g.rotateY(Math.PI / 2);
+      return this.trackGeo(normalizeGeo(g));
+    };
+
+    // Contoured buttstock
+    const makeStock = () => {
+      const s = new THREE.Shape();
+      s.moveTo(0, 0.035);
+      s.lineTo(0.22, 0.03);
+      s.quadraticCurveTo(0.25, -0.01, 0.24, -0.085);
+      s.lineTo(0.18, -0.08);
+      s.quadraticCurveTo(0.08, -0.02, 0, -0.02);
+      s.closePath();
+      const g = new THREE.ExtrudeGeometry(s, {
+        depth: 0.036,
+        bevelEnabled: true,
+        bevelThickness: 0.006,
+        bevelSize: 0.005,
+        bevelSegments: 2,
+      });
+      g.center();
+      g.rotateY(-Math.PI / 2);
+      return this.trackGeo(normalizeGeo(g));
+    };
+
+    const gripGeo = makeGrip();
+    const stockGeo = makeStock();
+
+    const addVentHandguard = (grp: THREE.Group, zCenter: number, len: number, r: number, mat: THREE.Material) => {
+      const guard = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(r, r * 1.05, len, 8)), mat);
+      guard.rotation.x = Math.PI / 2;
+      guard.position.set(0, 0.004, zCenter);
+      grp.add(guard);
+      const ringGeo = this.trackGeo(new THREE.TorusGeometry(r * 1.06, 0.005, 5, 10));
+      for (let i = -2; i <= 2; i++) {
+        const ring = new THREE.Mesh(ringGeo, gunmetal);
+        ring.position.set(0, 0.004, zCenter + i * (len * 0.18));
+        grp.add(ring);
+      }
+    };
+
+    const addGlassRedDot = (grp: THREE.Group, y: number, z: number) => {
+      const riser = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.018, 0.022, 0.024, 8)), gunmetal);
+      riser.position.set(0, y, z);
+      const ring = new THREE.Mesh(this.trackGeo(new THREE.TorusGeometry(0.022, 0.0045, 6, 14)), matteBlack);
+      ring.position.set(0, y + 0.03, z);
+      const glass = new THREE.Mesh(this.trackGeo(new THREE.CircleGeometry(0.019, 12)), lensGlass);
+      glass.position.set(0, y + 0.03, z);
+      const dot = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.0038, 6, 6)), opticDotMat);
+      dot.position.set(0, y + 0.03, z - 0.002);
+      grp.add(riser, ring, glass, dot);
+    };
+
+    // [0] Tactical Pulse Rifle (beveled receiver, fluted ventilated handguard, curved mag & glass RDS)
+    const g0 = new THREE.Group();
+    const r0Body = new THREE.Mesh(makeReceiver(0.42, 0.072, 0.056), matteBlack);
+    addVentHandguard(g0, -0.32, 0.28, 0.029, odPolymer);
+    const r0Barrel = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.013, 0.015, 0.44, 10)), gunmetal);
+    r0Barrel.rotation.x = Math.PI / 2;
+    r0Barrel.position.set(0, 0.006, -0.44);
+    const r0Brake = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.02, 0.016, 0.065, 10)), matteBlack);
+    r0Brake.rotation.x = Math.PI / 2;
+    r0Brake.position.set(0, 0.006, -0.66);
+    const r0MagCurve = new THREE.TubeGeometry(
+      new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, -0.02, -0.11),
+        new THREE.Vector3(0, -0.09, -0.125),
+        new THREE.Vector3(0, -0.155, -0.155),
+      ]),
+      6,
+      0.019,
+      6,
+      false
+    );
+    const r0Mag = new THREE.Mesh(this.trackGeo(normalizeGeo(r0MagCurve)), matteBlack);
+    const r0Grip = new THREE.Mesh(gripGeo, odPolymer);
+    r0Grip.position.set(0, -0.075, 0.11);
+    const r0Stock = new THREE.Mesh(stockGeo, odPolymer);
+    r0Stock.position.set(0, -0.01, 0.31);
+    addGlassRedDot(g0, 0.044, 0.01);
+    g0.add(r0Body, r0Barrel, r0Brake, r0Mag, r0Grip, r0Stock);
+
+    // [1] Tactical Scatter Blaster (combat shotgun w/ beveled receiver, heat shroud & tubular mag)
+    const g1 = new THREE.Group();
+    const sBody = new THREE.Mesh(makeReceiver(0.38, 0.088, 0.07), matteBlack);
+    const sBarrelTop = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.024, 0.024, 0.52, 10)), gunmetal);
+    sBarrelTop.rotation.x = Math.PI / 2;
+    sBarrelTop.position.set(0, 0.024, -0.34);
+    const sTubeBot = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.02, 0.02, 0.38, 10)), matteBlack);
+    sTubeBot.rotation.x = Math.PI / 2;
+    sTubeBot.position.set(0, -0.022, -0.28);
+    addVentHandguard(g1, -0.28, 0.2, 0.033, odPolymer);
+    const sGrip = new THREE.Mesh(gripGeo, matteBlack);
+    sGrip.position.set(0, -0.078, 0.12);
+    const sStock = new THREE.Mesh(stockGeo, matteBlack);
+    sStock.position.set(0, -0.01, 0.3);
+    addGlassRedDot(g1, 0.056, 0.04);
+    g1.add(sBody, sBarrelTop, sTubeBot, sGrip, sStock);
+
+    // [2] Railgun Marksman Sniper (contoured chassis, fluted suppressor barrel & glass 4x scope)
+    const g2 = new THREE.Group();
+    const snBody = new THREE.Mesh(makeReceiver(0.48, 0.08, 0.06), matteBlack);
+    addVentHandguard(g2, -0.34, 0.3, 0.031, odPolymer);
+    const snBarrel = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.015, 0.019, 0.72, 12)), gunmetal);
+    snBarrel.rotation.x = Math.PI / 2;
+    snBarrel.position.set(0, 0.014, -0.52);
+    const snSuppressor = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.026, 0.026, 0.24, 12)), matteBlack);
+    snSuppressor.rotation.x = Math.PI / 2;
+    snSuppressor.position.set(0, 0.014, -0.84);
+    const scopeTube = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.022, 0.025, 0.28, 12)), matteBlack);
+    scopeTube.rotation.x = Math.PI / 2;
+    scopeTube.position.set(0, 0.088, -0.04);
+    const scopeBell = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.034, 0.024, 0.09, 12)), gunmetal);
+    scopeBell.rotation.x = Math.PI / 2;
+    scopeBell.position.set(0, 0.088, -0.2);
+    const scopeGlass = new THREE.Mesh(this.trackGeo(new THREE.CircleGeometry(0.02, 12)), lensGlass);
+    scopeGlass.position.set(0, 0.088, 0.1);
+    const snGrip = new THREE.Mesh(gripGeo, odPolymer);
+    snGrip.position.set(0, -0.075, 0.12);
+    const snStock = new THREE.Mesh(stockGeo, odPolymer);
+    snStock.position.set(0, -0.01, 0.34);
+    g2.add(snBody, snBarrel, snSuppressor, scopeTube, scopeBell, scopeGlass, snGrip, snStock);
+
+    // [3] Tactical Plasma Launcher (cylindrical reinforced tube + ribbed muzzle rings + optic)
+    const g3 = new THREE.Group();
+    const pTube = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.056, 0.064, 0.64, 12)), odPolymer);
+    pTube.rotation.x = Math.PI / 2;
+    pTube.position.set(0, 0.02, -0.18);
+    const pMuzzleRing = new THREE.Mesh(this.trackGeo(new THREE.TorusGeometry(0.066, 0.012, 8, 14)), gunmetal);
+    pMuzzleRing.position.set(0, 0.02, -0.49);
+    const pRearRing = new THREE.Mesh(this.trackGeo(new THREE.TorusGeometry(0.07, 0.012, 8, 14)), gunmetal);
+    pRearRing.position.set(0, 0.02, 0.12);
+    const pGrip = new THREE.Mesh(gripGeo, matteBlack);
+    pGrip.position.set(0, -0.08, -0.06);
+    addGlassRedDot(g3, 0.086, -0.02);
+    g3.add(pTube, pMuzzleRing, pRearRing, pGrip);
+
+    this.weaponModels = [g0, g1, g2, g3];
+    this.weaponModels.forEach((g, idx) => {
+      g.visible = idx === 0;
+      this.weaponMount.add(g);
+    });
+    this.weaponMount.position.set(0.28, -0.24, -0.48);
+  }
+
+  private createVehicleMesh(id: VehicleClassId): {
+    group: THREE.Group;
+    thrusterMat: THREE.MeshBasicMaterial;
+    vtolFans: THREE.Object3D[];
+    wheels: { steerPivot: THREE.Object3D; spinMesh: THREE.Object3D; isFront: boolean; radius: number }[];
+    turretYawGroup: THREE.Group;
+    turretPitchGroup: THREE.Group;
+    muzzleAnchors: THREE.Object3D[];
+    trailMesh?: THREE.Mesh;
+  } {
+    const group = new THREE.Group();
+    const vtolFans: THREE.Object3D[] = [];
+    const wheels: { steerPivot: THREE.Object3D; spinMesh: THREE.Object3D; isFront: boolean; radius: number }[] = [];
+    const muzzleAnchors: THREE.Object3D[] = [];
+
+    // Shared automotive & aerospace PBR materials (balanced HDR colors so ACES never clips red into peach!)
+    const darkSteel = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x1e242c, roughness: 0.42, metalness: 0.82 })
+    );
+    const frameSteel = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x2c333d, roughness: 0.5, metalness: 0.72 })
+    );
+    const bedlinerMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x181b20, roughness: 0.86, metalness: 0.14 })
+    );
+    const tireRubberMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x15181c, roughness: 0.94, metalness: 0.05 })
+    );
+    const alloyMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xaab3be, roughness: 0.22, metalness: 0.94 })
+    );
+    const darkAlloyMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x454d58, roughness: 0.3, metalness: 0.88 })
+    );
+    const chromeMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xd7dee6, roughness: 0.14, metalness: 0.98 })
+    );
+    const brakeDiscMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.38, metalness: 0.9 })
+    );
+    const caliperRedMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.35, metalness: 0.45 })
+    );
+    const interiorMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x1f2226, roughness: 0.88, metalness: 0.06 })
+    );
+    const canopyMat = this.trackMat(
+      new THREE.MeshPhysicalMaterial({
+        color: 0x071320,
+        roughness: 0.06,
+        metalness: 0.78,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.04,
+      })
+    );
+    const amberMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        emissive: 0xd97706,
+        emissiveIntensity: 0.95,
+        roughness: 0.25,
+        metalness: 0.1,
+      })
+    );
+    const ledMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xf8fafc,
+        emissive: 0xe2f0ff,
+        emissiveIntensity: 1.35,
+        roughness: 0.15,
+        metalness: 0.05,
+      })
+    );
+    // Crisp deep automotive crimson (stays rich red under ACES filmic tone-mapping!)
+    const tailLedMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x991b1b,
+        emissive: 0xdc2626,
+        emissiveIntensity: 1.55,
+        roughness: 0.2,
+        metalness: 0.1,
+      })
+    );
+    const greenNavMat = this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 2.2, 0.55) }));
+    const redNavMat = this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 0.2, 0.2) }));
+    const fanGeo = this.trackGeo(createDuctedFanGeo(0.56, 0.42));
+
+    const turretYawGroup = new THREE.Group();
+    const turretPitchGroup = new THREE.Group();
+    turretYawGroup.add(turretPitchGroup);
+
+    if (id === 'interceptor') {
+      // === 1. AERO-INTERCEPTOR VTOL (Stealth delta fighter jet w/ forward canards, air intakes, cockpit seat & 4 tilting ducted fans) ===
+      const bodyMat = this.trackMat(
+        new THREE.MeshPhysicalMaterial({
+          color: 0x243040,
+          roughness: 0.28,
+          metalness: 0.78,
+          clearcoat: 0.55,
+          clearcoatRoughness: 0.16,
+        })
+      );
+      const stripeMat = this.trackMat(
+        new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.34, metalness: 0.45 })
+      );
+      const thrusterMat = this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 2.1, 3.2) }));
+
+      const hull = new THREE.Mesh(this.trackGeo(createDeltaJetHullGeo()), bodyMat);
+      hull.castShadow = true;
+      hull.receiveShadow = true;
+      group.add(hull);
+
+      // Swept forward stealth canards
+      const canardGeo = this.trackGeo(createAeroCanardGeo(0.95, 0.62));
+      const canR = new THREE.Mesh(canardGeo, bodyMat);
+      canR.position.set(0.68, 0.04, -1.42);
+      const canL = new THREE.Mesh(canardGeo, bodyMat);
+      canL.rotation.z = Math.PI;
+      canL.position.set(-0.68, 0.04, -1.42);
+      group.add(canL, canR);
+
+      // Twin side air intakes w/ dark compressor recesses & tactical wing stripes
+      const intakeGeo = this.trackGeo(new THREE.BoxGeometry(0.42, 0.28, 1.35));
+      const intakeCavityGeo = this.trackGeo(new THREE.BoxGeometry(0.32, 0.18, 0.08));
+      const stripeGeo = this.trackGeo(new THREE.BoxGeometry(0.18, 0.03, 1.85));
+      for (const s of [-1, 1]) {
+        const intake = new THREE.Mesh(intakeGeo, darkSteel);
+        intake.position.set(s * 0.96, 0.02, -0.35);
+        const cavity = new THREE.Mesh(intakeCavityGeo, bedlinerMat);
+        cavity.position.set(s * 0.96, 0.02, -1.02);
+        const st = new THREE.Mesh(stripeGeo, stripeMat);
+        st.position.set(s * 1.48, 0.23, 0.92);
+        st.rotation.y = s * -0.58;
+        group.add(intake, cavity, st);
+      }
+
+      // Clearcoat teardrop fighter canopy w/ dark bow frame & pilot headrest inside
+      const canopyFrame = new THREE.Mesh(this.trackGeo(new THREE.TorusGeometry(0.46, 0.035, 6, 16)), darkSteel);
+      canopyFrame.scale.set(0.98, 0.72, 1);
+      canopyFrame.position.set(0, 0.28, -0.52);
+      const canopy = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.58, 16, 12)), canopyMat);
+      canopy.scale.set(0.84, 0.5, 2.05);
+      canopy.position.set(0, 0.32, -0.55);
+      const noseCone = new THREE.Mesh(this.trackGeo(new THREE.ConeGeometry(0.18, 0.75, 10)).rotateX(-Math.PI / 2), darkSteel);
+      noseCone.position.set(0, 0.0, -3.35);
+      group.add(canopyFrame, canopy, noseCone);
+
+      // 4 side VTOL vector ducted fans that dynamically tilt with thrust!
+      const fanPositions: [number, number, number][] = [
+        [-1.45, 0.0, -0.55],
+        [1.45, 0.0, -0.55],
+        [-1.95, 0.0, 1.15],
+        [1.95, 0.0, 1.15],
+      ];
+      const glowRingGeo = this.trackGeo(new THREE.TorusGeometry(0.38, 0.055, 6, 14));
+      glowRingGeo.rotateX(Math.PI / 2);
+      for (const [fx, fy, fz] of fanPositions) {
+        const pivot = new THREE.Group();
+        pivot.position.set(fx, fy, fz);
+        const shroud = new THREE.Mesh(fanGeo, darkSteel);
+        shroud.castShadow = true;
+        const glow = new THREE.Mesh(glowRingGeo, thrusterMat);
+        glow.position.y = -0.22;
+        pivot.add(shroud, glow);
+        group.add(pivot);
+        vtolFans.push(pivot);
+      }
+
+      // Wingtip missile rails + proper aviation nav lights (red port, green starboard) + rear vector nozzles
+      const railGeo = this.trackGeo(new THREE.CylinderGeometry(0.05, 0.05, 1.3, 8)).rotateX(Math.PI / 2);
+      const railL = new THREE.Mesh(railGeo, darkAlloyMat); railL.position.set(-2.62, 0.02, 1.5);
+      const railR = new THREE.Mesh(railGeo, darkAlloyMat); railR.position.set(2.62, 0.02, 1.5);
+      const navL = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.065, 8, 6)), redNavMat);
+      navL.position.set(-2.68, 0.06, 1.9);
+      const navR = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.065, 8, 6)), greenNavMat);
+      navR.position.set(2.68, 0.06, 1.9);
+
+      const exHousingGeo = this.trackGeo(new THREE.CylinderGeometry(0.24, 0.28, 0.56, 12)).rotateX(Math.PI / 2);
+      const exGlowGeo = this.trackGeo(new THREE.CylinderGeometry(0.16, 0.2, 0.28, 12)).rotateX(Math.PI / 2);
+      const exHL = new THREE.Mesh(exHousingGeo, frameSteel); exHL.position.set(-0.46, 0.02, 2.55);
+      const exHR = exHL.clone(); exHR.position.x = 0.46;
+      const exL = new THREE.Mesh(exGlowGeo, thrusterMat); exL.position.set(-0.46, 0.02, 2.78);
+      const exR = exL.clone(); exR.position.x = 0.46;
+      const headLed = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.18, 0.06, 0.14)), ledMat);
+      headLed.position.set(0, -0.14, -2.55);
+      group.add(railL, railR, navL, navR, exHL, exHR, exL, exR, headLed);
+
+      // Subtle glowing flight trail ribbon
+      const trailGeo = this.trackGeo(new THREE.PlaneGeometry(0.45, 9.5));
+      trailGeo.rotateX(-Math.PI / 2);
+      trailGeo.translate(0, 0.02, 7.6);
+      const trailMat = this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0x22d3ee,
+          transparent: true,
+          opacity: 0.22,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        })
+      );
+      const trailMesh = new THREE.Mesh(trailGeo, trailMat);
+      group.add(trailMesh);
+
+      // Chin-mounted 360° Dual Rapid Pulse Cannon Turret
+      turretYawGroup.position.set(0, -0.32, -0.4);
+      turretPitchGroup.position.set(0, -0.1, 0);
+      const tPod = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.24, 12, 10)), darkSteel);
+      const shroudGeo = this.trackGeo(new THREE.BoxGeometry(0.62, 0.16, 0.48));
+      const shroud = new THREE.Mesh(shroudGeo, frameSteel);
+      const barGeo = this.trackGeo(new THREE.CylinderGeometry(0.04, 0.052, 1.38, 8)).rotateX(Math.PI / 2);
+      const barL = new THREE.Mesh(barGeo, alloyMat); barL.position.set(-0.2, 0, -0.68);
+      const barR = new THREE.Mesh(barGeo, alloyMat); barR.position.set(0.2, 0, -0.68);
+      const mL = new THREE.Object3D(); mL.position.set(-0.2, 0, -1.42);
+      const mR = new THREE.Object3D(); mR.position.set(0.2, 0, -1.42);
+      muzzleAnchors.push(mL, mR);
+      turretPitchGroup.add(tPod, shroud, barL, barR, mL, mR);
+      group.add(turretYawGroup);
+
+      return { group, thrusterMat, vtolFans, wheels, turretYawGroup, turretPitchGroup, muzzleAnchors, trailMesh };
+    } else if (id === 'tank') {
+      // === 2. HEAVY GUNSHIP / DROPSHIP (Armored layered fuselage, framed cockpit, wing rocket pods, 4 massive jet nacelles) ===
+      const bodyMat = this.trackMat(
+        new THREE.MeshPhysicalMaterial({
+          color: 0x3b4249,
+          roughness: 0.46,
+          metalness: 0.65,
+          clearcoat: 0.25,
+          clearcoatRoughness: 0.35,
+        })
+      );
+      const accentMat = this.trackMat(
+        new THREE.MeshStandardMaterial({ color: 0xc25e1e, roughness: 0.4, metalness: 0.52 })
+      );
+      const thrusterMat = this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 1.25, 0.2) }));
+
+      const hull = new THREE.Mesh(this.trackGeo(createGunshipHullGeo()), bodyMat);
+      hull.castShadow = true;
+      hull.receiveShadow = true;
+      group.add(hull);
+
+      // Sloped armored cockpit canopy w/ horizontal roll-frame strut & nose sensor turret
+      const canopy = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.92, 16, 12)), canopyMat);
+      canopy.scale.set(1.22, 0.56, 1.32);
+      canopy.position.set(0, 0.62, -2.02);
+      const frameBar = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.9, 0.08, 0.14)), darkSteel);
+      frameBar.position.set(0, 0.85, -2.35);
+      const sensorBall = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.24, 10, 8)), darkAlloyMat);
+      sensorBall.position.set(0, -0.42, -2.95);
+      const sensorLens = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.11, 0.11, 0.12, 10)).rotateX(Math.PI / 2), ledMat);
+      sensorLens.position.set(0, -0.42, -3.16);
+      group.add(canopy, frameBar, sensorBall, sensorLens);
+
+      // Armored high wing pylons + under-wing rocket pods + rear antenna masts
+      const wingGeo = this.trackGeo(new THREE.BoxGeometry(6.6, 0.34, 1.45));
+      const wing = new THREE.Mesh(wingGeo, darkAlloyMat);
+      wing.position.set(0, 0.22, 0.45);
+      const wingStripe = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(6.66, 0.12, 0.45)), accentMat);
+      wingStripe.position.set(0, 0.26, -0.05);
+      const rocketPodGeo = this.trackGeo(new THREE.CylinderGeometry(0.26, 0.26, 1.45, 10)).rotateX(Math.PI / 2);
+      const rpL = new THREE.Mesh(rocketPodGeo, frameSteel); rpL.position.set(-1.95, -0.22, -0.25);
+      const rpR = rpL.clone(); rpR.position.x = 1.95;
+      const rearRampSeam = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(2.2, 0.88, 0.1)), bedlinerMat);
+      rearRampSeam.position.set(0, -0.08, 3.44);
+      const antGeo = this.trackGeo(new THREE.CylinderGeometry(0.025, 0.04, 1.25, 6));
+      const antL = new THREE.Mesh(antGeo, darkSteel); antL.position.set(-1.15, 1.65, 2.2); antL.rotation.x = -0.35;
+      const antR = antL.clone(); antR.position.x = 1.15;
+      group.add(wing, wingStripe, rpL, rpR, rearRampSeam, antL, antR);
+
+      const bigFanGeo = this.trackGeo(createDuctedFanGeo(0.84, 0.85));
+      const bigGlowGeo = this.trackGeo(new THREE.TorusGeometry(0.58, 0.08, 6, 14));
+      bigGlowGeo.rotateX(Math.PI / 2);
+      const podPositions: [number, number, number][] = [
+        [-2.85, 0.14, -0.65],
+        [2.85, 0.14, -0.65],
+        [-2.85, 0.14, 1.75],
+        [2.85, 0.14, 1.75],
+      ];
+      for (const [px, py, pz] of podPositions) {
+        const pivot = new THREE.Group();
+        pivot.position.set(px, py, pz);
+        const pod = new THREE.Mesh(bigFanGeo, darkSteel);
+        pod.castShadow = true;
+        const glow = new THREE.Mesh(bigGlowGeo, thrusterMat);
+        glow.position.y = -0.45;
+        pivot.add(pod, glow);
+        group.add(pivot);
+        vtolFans.push(pivot);
+      }
+
+      const hlGeo = this.trackGeo(new THREE.BoxGeometry(0.38, 0.14, 0.1));
+      const hlL = new THREE.Mesh(hlGeo, ledMat); hlL.position.set(-0.98, 0.12, -3.28);
+      const hlR = hlL.clone(); hlR.position.x = 0.98;
+      const tailBar = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.9, 0.1, 0.08)), tailLedMat);
+      tailBar.position.set(0, 0.42, 3.46);
+      group.add(hlL, hlR, tailBar);
+
+      // Rotating 360° Heavy Plasma Turret mounted atop spine
+      turretYawGroup.position.set(0, 1.44, 0.35);
+      const tBase = new THREE.Mesh(
+        this.trackGeo(
+          new THREE.LatheGeometry(
+            [
+              new THREE.Vector2(0, 0),
+              new THREE.Vector2(0.95, 0),
+              new THREE.Vector2(0.86, 0.38),
+              new THREE.Vector2(0.62, 0.56),
+              new THREE.Vector2(0, 0.58),
+            ],
+            16
+          )
+        ),
+        darkSteel
+      );
+      tBase.castShadow = true;
+      const ammoDrum = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.45, 0.38, 0.65)), accentMat);
+      ammoDrum.position.set(0.75, 0.32, 0.1);
+      turretYawGroup.add(tBase, ammoDrum);
+
+      turretPitchGroup.position.set(0, 0.38, 0);
+      const mantlet = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.68, 0.38, 0.55)), frameSteel);
+      const cannon = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.11, 0.16, 2.65, 12)).rotateX(Math.PI / 2), alloyMat);
+      cannon.position.set(0, 0, -1.32);
+      const recoilSleeve = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.18, 0.19, 0.85, 12)).rotateX(Math.PI / 2), darkAlloyMat);
+      recoilSleeve.position.set(0, 0, -0.58);
+      const muzzleRing = new THREE.Mesh(this.trackGeo(new THREE.TorusGeometry(0.145, 0.036, 8, 12)), accentMat);
+      muzzleRing.position.set(0, 0, -2.52);
+      const mTip = new THREE.Object3D();
+      mTip.position.set(0, 0, -2.68);
+      muzzleAnchors.push(mTip);
+      turretPitchGroup.add(mantlet, cannon, recoilSleeve, muzzleRing, mTip);
+      group.add(turretYawGroup);
+
+      return { group, thrusterMat, vtolFans, wheels, turretYawGroup, turretPitchGroup, muzzleAnchors };
+    } else if (id === 'bike') {
+      // === 3. HOVER-SPEEDER BIKE (Gloss clearcoat superbike fairing, stitched saddle, digital dash, exhaust cans & framed hover-rings) ===
+      const bodyMat = this.trackMat(
+        new THREE.MeshPhysicalMaterial({
+          color: 0x3b2254,
+          roughness: 0.2,
+          metalness: 0.78,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.05,
+        })
+      );
+      const thrusterMat = this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.45, 3.1) }));
+
+      const hull = new THREE.Mesh(this.trackGeo(createHoverSpeederHullGeo()), bodyMat);
+      hull.castShadow = true;
+      group.add(hull);
+
+      // Sculpted rider saddle, digital dash & swept windscreen visor
+      const seat = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.46, 0.14, 0.82)), bedlinerMat);
+      seat.position.set(0, 0.36, 0.32);
+      const bolster = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.46, 0.18, 0.2)), bedlinerMat);
+      bolster.position.set(0, 0.42, 0.72);
+      bolster.rotation.x = -0.35;
+      const dash = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.42, 0.1, 0.16)), darkSteel);
+      dash.position.set(0, 0.56, -0.45);
+      dash.rotation.x = -0.5;
+      const visor = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.32, 14, 10)), canopyMat);
+      visor.scale.set(0.95, 0.72, 1.38);
+      visor.position.set(0, 0.62, -0.62);
+      const hBar = new THREE.Mesh(
+        this.trackGeo(
+          new THREE.TubeGeometry(
+            new THREE.CatmullRomCurve3([
+              new THREE.Vector3(-0.52, 0.58, -0.22),
+              new THREE.Vector3(0, 0.64, -0.36),
+              new THREE.Vector3(0.52, 0.58, -0.22),
+            ]),
+            10,
+            0.028,
+            6,
+            false
+          )
+        ),
+        darkSteel
+      );
+      // Side fairing radiator gill vents
+      const gillGeo = this.trackGeo(new THREE.BoxGeometry(0.08, 0.24, 0.55));
+      const gillL = new THREE.Mesh(gillGeo, darkAlloyMat); gillL.position.set(-0.36, 0.1, -0.78);
+      const gillR = gillL.clone(); gillR.position.x = 0.36;
+      group.add(seat, bolster, dash, visor, hBar, gillL, gillR);
+
+      // Framed anti-gravity thruster rings (shroud housing + glowing inner turbine)
+      const gravHousingGeo = this.trackGeo(createDuctedFanGeo(0.44, 0.18));
+      const gravRingGeo = this.trackGeo(new THREE.TorusGeometry(0.32, 0.048, 6, 16)).rotateX(Math.PI / 2);
+      const gravF = new THREE.Group();
+      gravF.position.set(0, -0.22, -1.25);
+      gravF.add(new THREE.Mesh(gravHousingGeo, darkSteel), new THREE.Mesh(gravRingGeo, thrusterMat));
+      const gravR = new THREE.Group();
+      gravR.position.set(0, -0.22, 1.12);
+      gravR.add(new THREE.Mesh(gravHousingGeo, darkSteel), new THREE.Mesh(gravRingGeo, thrusterMat));
+      group.add(gravF, gravR);
+      vtolFans.push(gravF, gravR);
+
+      // Twin titanium exhaust canisters & crisp headlight/taillight
+      const exBodyGeo = this.trackGeo(new THREE.CylinderGeometry(0.11, 0.13, 0.62, 10)).rotateX(Math.PI / 2);
+      const exGlowGeo = this.trackGeo(new THREE.CylinderGeometry(0.075, 0.09, 0.16, 10)).rotateX(Math.PI / 2);
+      const exBL = new THREE.Mesh(exBodyGeo, chromeMat); exBL.position.set(-0.28, 0.22, 1.56);
+      const exBR = exBL.clone(); exBR.position.x = 0.28;
+      const exL = new THREE.Mesh(exGlowGeo, thrusterMat); exL.position.set(-0.28, 0.22, 1.88);
+      const exR = exL.clone(); exR.position.x = 0.28;
+      const headLed = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.28, 0.08, 0.12)), ledMat);
+      headLed.position.set(0, 0.16, -2.02);
+      const tailLed = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.46, 0.06, 0.06)), tailLedMat);
+      tailLed.position.set(0, 0.44, 1.65);
+      group.add(exBL, exBR, exL, exR, headLed, tailLed);
+
+      const trailGeo = this.trackGeo(new THREE.PlaneGeometry(0.42, 11.5));
+      trailGeo.rotateX(-Math.PI / 2);
+      trailGeo.translate(0, 0.06, 7.6);
+      const trailMat = this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0xe879f9,
+          transparent: true,
+          opacity: 0.28,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        })
+      );
+      const trailMesh = new THREE.Mesh(trailGeo, trailMat);
+      group.add(trailMesh);
+
+      // Fairing-integrated Twin Laser Repeaters (360° gimbal)
+      turretYawGroup.position.set(0, 0.4, -0.95);
+      turretPitchGroup.position.set(0, 0.05, 0);
+      const gHub = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.11, 0.11, 0.68, 8)).rotateZ(Math.PI / 2), darkSteel);
+      const gBarGeo = this.trackGeo(new THREE.CylinderGeometry(0.028, 0.036, 0.78, 8)).rotateX(Math.PI / 2);
+      const gL = new THREE.Mesh(gBarGeo, alloyMat); gL.position.set(-0.34, 0, -0.34);
+      const gR = new THREE.Mesh(gBarGeo, alloyMat); gR.position.set(0.34, 0, -0.34);
+      const mL = new THREE.Object3D(); mL.position.set(-0.34, 0, -0.76);
+      const mR = new THREE.Object3D(); mR.position.set(0.34, 0, -0.76);
+      muzzleAnchors.push(mL, mR);
+      turretPitchGroup.add(gHub, gL, gR, mL, mR);
+      group.add(turretYawGroup);
+
+      return { group, thrusterMat, vtolFans, wheels, turretYawGroup, turretPitchGroup, muzzleAnchors, trailMesh };
+    } else if (id === 'sedan') {
+      // === 4. NEO-CAB SEDAN (Lofted 3D fastback taxi w/ exposed 360° cabin glass, real wheel wells, street tires, brake calipers & trim) ===
+      const bodyMat = this.trackMat(
+        new THREE.MeshPhysicalMaterial({
+          color: 0xe6a600,
+          roughness: 0.2,
+          metalness: 0.35,
+          clearcoat: 0.95,
+          clearcoatRoughness: 0.06,
+        })
+      );
+      const thrusterMat = this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(2.0, 1.65, 0.25) }));
+
+      // 1. Sculpted 3D lower body + exposed 360° greenhouse glass + body roof + black A/C pillars
+      const sedanGeos = createSportsSedanGeos();
+      const chassis = new THREE.Mesh(this.trackGeo(sedanGeos.body), bodyMat);
+      chassis.castShadow = true;
+      chassis.receiveShadow = true;
+      const glass = new THREE.Mesh(this.trackGeo(sedanGeos.glass), canopyMat);
+      const roof = new THREE.Mesh(this.trackGeo(sedanGeos.roof), bodyMat);
+      roof.castShadow = true;
+      const pillars = new THREE.Mesh(this.trackGeo(sedanGeos.pillars), bedlinerMat);
+      const bPillarGeo = this.trackGeo(new THREE.BoxGeometry(0.05, 0.5, 0.11));
+      for (const s of [-1, 1]) {
+        const bp = new THREE.Mesh(bPillarGeo, bedlinerMat);
+        bp.position.set(s * 0.67, 0.59, 0.16);
+        bp.rotation.z = s * 0.25;
+        group.add(bp);
+      }
+      const sharkFin = new THREE.Mesh(this.trackGeo(new THREE.ConeGeometry(0.045, 0.15, 4)).rotateX(-0.45), bedlinerMat);
+      sharkFin.position.set(0, 0.96, 0.52);
+      group.add(chassis, glass, roof, pillars, sharkFin);
+
+      // 2. Dark inner wheel-well liners + matte black lower aero kit (splitter, side skirts, rear diffuser & undertray)
+      const wellLinerGeo = this.trackGeo(new THREE.CylinderGeometry(0.49, 0.49, 0.34, 14)).rotateZ(Math.PI / 2);
+      for (const [wx, wz] of [[-0.68, -1.34], [0.68, -1.34], [-0.68, 1.34], [0.68, 1.34]] as [number, number][]) {
+        const liner = new THREE.Mesh(wellLinerGeo, bedlinerMat);
+        liner.position.set(wx, -0.22, wz);
+        group.add(liner);
+      }
+      const underTray = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.38, 0.08, 4.2)), bedlinerMat);
+      underTray.position.set(0, -0.34, 0);
+      const splitter = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.52, 0.06, 0.34)), bedlinerMat);
+      splitter.position.set(0, -0.32, -2.32);
+      const skirtGeo = this.trackGeo(new THREE.BoxGeometry(0.12, 0.09, 1.56));
+      const skL = new THREE.Mesh(skirtGeo, bedlinerMat); skL.position.set(-0.84, -0.33, 0);
+      const skR = skL.clone(); skR.position.x = 0.84;
+      const diffuser = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.32, 0.16, 0.18)), bedlinerMat);
+      diffuser.position.set(0, -0.25, 2.38);
+      group.add(underTray, splitter, skL, skR, diffuser);
+
+      // 3. Front radiator grille, chrome emblem bar, fog lamps & LED headlights aligned to sculpted nose
+      const grille = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.94, 0.17, 0.08)), bedlinerMat);
+      grille.position.set(0, -0.14, -2.41);
+      const grilleBar = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.86, 0.032, 0.04)), chromeMat);
+      grilleBar.position.set(0, -0.14, -2.44);
+      const fogGeo = this.trackGeo(new THREE.BoxGeometry(0.2, 0.055, 0.07));
+      const fogL = new THREE.Mesh(fogGeo, ledMat); fogL.position.set(-0.56, -0.22, -2.39);
+      const fogR = fogL.clone(); fogR.position.x = 0.56;
+      group.add(grille, grilleBar, fogL, fogR);
+
+      const hlHouseGeo = this.trackGeo(new THREE.BoxGeometry(0.38, 0.095, 0.1));
+      const hlLensGeo = this.trackGeo(new THREE.BoxGeometry(0.31, 0.055, 0.05));
+      for (const s of [-1, 1]) {
+        const hh = new THREE.Mesh(hlHouseGeo, bedlinerMat); hh.position.set(s * 0.56, -0.02, -2.4);
+        const hl = new THREE.Mesh(hlLensGeo, ledMat); hl.position.set(s * 0.56, -0.02, -2.44);
+        const amb = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.08, 0.045, 0.05)), amberMat);
+        amb.position.set(s * 0.74, -0.01, -2.34);
+        group.add(hh, hl, amb);
+      }
+
+      // 4. Rear lip spoiler, crimson taillight bar & dual chrome exhaust tips aligned to trunk deck
+      const spoiler = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.42, 0.05, 0.22)), bedlinerMat);
+      spoiler.position.set(0, 0.37, 2.24);
+      spoiler.rotation.x = 0.14;
+      const stanchionGeo = this.trackGeo(new THREE.BoxGeometry(0.065, 0.09, 0.14));
+      const stL = new THREE.Mesh(stanchionGeo, bedlinerMat); stL.position.set(-0.46, 0.32, 2.24);
+      const stR = stL.clone(); stR.position.x = 0.46;
+      const tailHousing = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.38, 0.12, 0.07)), bedlinerMat);
+      tailHousing.position.set(0, 0.16, 2.41);
+      const tailBar = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.28, 0.065, 0.045)), tailLedMat);
+      tailBar.position.set(0, 0.16, 2.44);
+      const tipGeo = this.trackGeo(new THREE.CylinderGeometry(0.052, 0.052, 0.2, 10)).rotateX(Math.PI / 2);
+      const tipL = new THREE.Mesh(tipGeo, chromeMat); tipL.position.set(-0.44, -0.24, 2.44);
+      const tipR = tipL.clone(); tipR.position.x = 0.44;
+      group.add(spoiler, stL, stR, tailHousing, tailBar, tipL, tipR);
+
+      // 5. Wing mirrors & flush door handles
+      const mirShellGeo = this.trackGeo(new THREE.BoxGeometry(0.2, 0.09, 0.12));
+      const handleGeo = this.trackGeo(new THREE.BoxGeometry(0.04, 0.035, 0.16));
+      for (const s of [-1, 1]) {
+        const stalk = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.11, 0.045, 0.05)), bedlinerMat);
+        stalk.position.set(s * 0.78, 0.36, -0.82);
+        const mir = new THREE.Mesh(mirShellGeo, bodyMat);
+        mir.position.set(s * 0.88, 0.39, -0.8);
+        const hd = new THREE.Mesh(handleGeo, bedlinerMat);
+        hd.position.set(s * 0.91, 0.22, 0.12);
+        group.add(stalk, mir, hd);
+      }
+
+      // 6. Low-profile beveled TAXI roof pod flush on roof crown
+      const taxiBase = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.68, 0.05, 0.24)), bedlinerMat);
+      taxiBase.position.set(0, 0.93, 0.08);
+      const taxiLens = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.58, 0.09, 0.18)), amberMat);
+      taxiLens.position.set(0, 0.99, 0.08);
+      group.add(taxiBase, taxiLens);
+
+      // Subtle underbody anti-grav hover discs (for flight mode)
+      const hoverRingGeo = this.trackGeo(new THREE.TorusGeometry(0.26, 0.032, 6, 12)).rotateX(Math.PI / 2);
+      for (const [hx, hz] of [[-0.5, -1.2], [0.5, -1.2], [-0.5, 1.2], [0.5, 1.2]] as [number, number][]) {
+        const hr = new THREE.Mesh(hoverRingGeo, thrusterMat);
+        hr.position.set(hx, -0.39, hz);
+        group.add(hr);
+      }
+
+      // 7. 4 street tires + deep-dish 5-twin-spoke alloys + brake rotors & red calipers tucked cleanly in wheel wells
+      const wheelRadius = 0.43;
+      const wheelParts = createWheelGeometry(wheelRadius, 0.3, 20, false);
+      const tireGeo = this.trackGeo(wheelParts.tire);
+      const rimGeo = this.trackGeo(wheelParts.rim);
+      const brakeGeo = this.trackGeo(wheelParts.brake);
+      const calGeo = this.trackGeo(new THREE.BoxGeometry(0.09, 0.14, 0.12));
+      for (const [wx, wz, isFront] of [
+        [-0.88, -1.34, true],
+        [0.88, -1.34, true],
+        [-0.88, 1.34, false],
+        [0.88, 1.34, false],
+      ] as [number, number, boolean][]) {
+        const steerPivot = new THREE.Group();
+        steerPivot.position.set(wx, -0.32, wz);
+        const spinMesh = new THREE.Group();
+        const tire = new THREE.Mesh(tireGeo, tireRubberMat);
+        tire.castShadow = true;
+        const rim = new THREE.Mesh(rimGeo, alloyMat);
+        const rotor = new THREE.Mesh(brakeGeo, brakeDiscMat);
+        if (wx < 0) {
+          rim.rotation.y = Math.PI;
+          rotor.rotation.y = Math.PI;
+        }
+        spinMesh.add(tire, rim, rotor);
+        const caliper = new THREE.Mesh(calGeo, caliperRedMat);
+        caliper.position.set(wx > 0 ? 0.04 : -0.04, 0.06, -0.15);
+        steerPivot.add(spinMesh, caliper);
+        group.add(steerPivot);
+        wheels.push({ steerPivot, spinMesh, isFront, radius: wheelRadius });
+      }
+
+      // Concealed twin cowl hood blasters (360° aim)
+      turretYawGroup.position.set(0, 0.38, -0.96);
+      turretPitchGroup.position.set(0, 0.04, 0);
+      const barGeo = this.trackGeo(new THREE.CylinderGeometry(0.028, 0.034, 0.84, 8)).rotateX(Math.PI / 2);
+      const bL = new THREE.Mesh(barGeo, darkSteel); bL.position.set(-0.52, 0, -0.38);
+      const bR = new THREE.Mesh(barGeo, darkSteel); bR.position.set(0.52, 0, -0.38);
+      const mL = new THREE.Object3D(); mL.position.set(-0.52, 0, -0.82);
+      const mR = new THREE.Object3D(); mR.position.set(0.52, 0, -0.82);
+      muzzleAnchors.push(mL, mR);
+      turretPitchGroup.add(bL, bR, mL, mR);
+      group.add(turretYawGroup);
+
+      return { group, thrusterMat, vtolFans, wheels, turretYawGroup, turretPitchGroup, muzzleAnchors };
+    } else if (id === 'buggy') {
+      // === 5. STRIKE BUGGY (Armored tactical off-roader w/ lofted hood, open cabin interior, framed windshield, welded straight-strut rollcage, fender flares, A-arms + coilover shocks & treaded tires) ===
+      const bodyMat = this.trackMat(
+        new THREE.MeshPhysicalMaterial({
+          color: 0x4b5940,
+          roughness: 0.44,
+          metalness: 0.26,
+          clearcoat: 0.28,
+          clearcoatRoughness: 0.34,
+        })
+      );
+      const desertTrimMat = this.trackMat(
+        new THREE.MeshStandardMaterial({ color: 0x7a6a4c, roughness: 0.72, metalness: 0.14 })
+      );
+      const coilMat = this.trackMat(
+        new THREE.MeshStandardMaterial({ color: 0xd9480f, roughness: 0.38, metalness: 0.45 })
+      );
+      const thrusterMat = this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 2.2, 0.9) }));
+
+      // 1. Open-cabin armored lower chassis tub (lofted tapered hood + side half-doors + recessed pickup cargo bed)
+      const hull = new THREE.Mesh(this.trackGeo(createTacticalBuggyHullGeo()), bodyMat);
+      hull.castShadow = true;
+      hull.receiveShadow = true;
+      group.add(hull);
+
+      // 2. Heavy dark-steel ladder-frame rails, skid plates, differentials & rear axles underneath
+      const railGeo = this.trackGeo(new THREE.BoxGeometry(0.16, 0.16, 3.92));
+      const railL = new THREE.Mesh(railGeo, frameSteel); railL.position.set(-0.44, -0.22, -0.02);
+      const railR = railL.clone(); railR.position.x = 0.44;
+      const frontSkid = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.04, 0.1, 0.68)), darkAlloyMat);
+      frontSkid.position.set(0, -0.24, -1.94);
+      frontSkid.rotation.x = 0.42;
+      const rearSkid = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.14, 0.1, 0.56)), darkAlloyMat);
+      rearSkid.position.set(0, -0.24, 1.96);
+      rearSkid.rotation.x = -0.32;
+      const diffGeo = this.trackGeo(new THREE.SphereGeometry(0.2, 10, 8));
+      const diffF = new THREE.Mesh(diffGeo, darkSteel); diffF.position.set(0, -0.3, -1.28);
+      const diffR = new THREE.Mesh(diffGeo, darkSteel); diffR.position.set(0, -0.3, 1.28);
+      group.add(railL, railR, frontSkid, rearSkid, diffF, diffR);
+
+      // 3. Open Cabin Interior (dashboard, gauge strip, steering wheel, 2 bucket seats + headrests + center console)
+      const floorMatMesh = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.36, 0.06, 1.38)), bedlinerMat);
+      floorMatMesh.position.set(0, 0.02, 0.08);
+      const dashMesh = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.32, 0.28, 0.34)), bedlinerMat);
+      dashMesh.position.set(0, 0.42, -0.44);
+      const gaugeStrip = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.42, 0.07, 0.04)), thrusterMat);
+      gaugeStrip.position.set(-0.34, 0.48, -0.26);
+      const steerWheel = new THREE.Mesh(this.trackGeo(new THREE.TorusGeometry(0.14, 0.025, 6, 12)), bedlinerMat);
+      steerWheel.position.set(-0.34, 0.44, -0.18);
+      steerWheel.rotation.x = -0.38;
+      const consoleMesh = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.24, 0.26, 0.88)), bedlinerMat);
+      consoleMesh.position.set(0, 0.16, 0.1);
+      group.add(floorMatMesh, dashMesh, gaugeStrip, steerWheel, consoleMesh);
+
+      const seatCushGeo = this.trackGeo(new THREE.BoxGeometry(0.44, 0.12, 0.44));
+      const seatBackGeo = this.trackGeo(new THREE.BoxGeometry(0.42, 0.5, 0.11));
+      const headrestGeo = this.trackGeo(new THREE.BoxGeometry(0.24, 0.16, 0.09));
+      for (const sx of [-0.36, 0.36]) {
+        const cush = new THREE.Mesh(seatCushGeo, interiorMat); cush.position.set(sx, 0.1, 0.18);
+        const back = new THREE.Mesh(seatBackGeo, interiorMat); back.position.set(sx, 0.36, 0.38); back.rotation.x = -0.18;
+        const head = new THREE.Mesh(headrestGeo, desertTrimMat); head.position.set(sx, 0.66, 0.44);
+        group.add(cush, back, head);
+      }
+
+      // 4. Hood louvers, slatted armored grille & recessed round projector headlights
+      const louverGeo = this.trackGeo(new THREE.BoxGeometry(0.64, 0.03, 0.08));
+      for (let i = 0; i < 3; i++) {
+        const lv = new THREE.Mesh(louverGeo, bedlinerMat);
+        lv.position.set(0, 0.54 - i * 0.032, -0.96 - i * 0.22);
+        lv.rotation.x = 0.14;
+        group.add(lv);
+      }
+      const grilleFrame = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.22, 0.3, 0.1)), bedlinerMat);
+      grilleFrame.position.set(0, 0.19, -2.07);
+      group.add(grilleFrame);
+      const slatGeo = this.trackGeo(new THREE.BoxGeometry(0.055, 0.22, 0.06));
+      for (let i = -3; i <= 3; i++) {
+        const slat = new THREE.Mesh(slatGeo, frameSteel);
+        slat.position.set(i * 0.105, 0.19, -2.11);
+        group.add(slat);
+      }
+      const hlBezelGeo = this.trackGeo(new THREE.CylinderGeometry(0.105, 0.11, 0.09, 12)).rotateX(Math.PI / 2);
+      const hlLensGeo = this.trackGeo(new THREE.CylinderGeometry(0.08, 0.08, 0.04, 12)).rotateX(Math.PI / 2);
+      for (const s of [-1, 1]) {
+        const bz = new THREE.Mesh(hlBezelGeo, bedlinerMat); bz.position.set(s * 0.49, 0.21, -2.08);
+        const ln = new THREE.Mesh(hlLensGeo, ledMat); ln.position.set(s * 0.49, 0.21, -2.12);
+        const amb = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.1, 0.055, 0.06)), amberMat);
+        amb.position.set(s * 0.58, 0.35, -2.05);
+        group.add(bz, ln, amb);
+      }
+
+      // 5. Heavy steel front bumper + winch drum + twin red tow shackles + crisp welded bullbar
+      const fBumper = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.66, 0.2, 0.24)), frameSteel);
+      fBumper.position.set(0, -0.02, -2.18);
+      const winchBox = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.44, 0.16, 0.2)), darkSteel);
+      winchBox.position.set(0, 0.07, -2.26);
+      const winchDrum = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.06, 0.06, 0.3, 10)).rotateZ(Math.PI / 2), alloyMat);
+      winchDrum.position.set(0, 0.08, -2.34);
+      const shackleGeo = this.trackGeo(new THREE.TorusGeometry(0.05, 0.016, 6, 10));
+      const shL = new THREE.Mesh(shackleGeo, caliperRedMat); shL.position.set(-0.38, -0.02, -2.31);
+      const shR = shL.clone(); shR.position.x = 0.38;
+      const addStraightStrut = (a: THREE.Vector3, b: THREE.Vector3, r = 0.044) => {
+        const len = a.distanceTo(b);
+        const cyl = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(r, r, len, 8)), frameSteel);
+        cyl.position.copy(a).add(b).multiplyScalar(0.5);
+        cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
+        group.add(cyl);
+      };
+      addStraightStrut(new THREE.Vector3(-0.68, 0.06, -2.2), new THREE.Vector3(-0.5, 0.34, -2.28), 0.04);
+      addStraightStrut(new THREE.Vector3(-0.5, 0.34, -2.28), new THREE.Vector3(0.5, 0.34, -2.28), 0.04);
+      addStraightStrut(new THREE.Vector3(0.5, 0.34, -2.28), new THREE.Vector3(0.68, 0.06, -2.2), 0.04);
+      group.add(fBumper, winchBox, winchDrum, shL, shR);
+
+      // 6. Framed armored windshield (gunmetal perimeter frame + tinted glass + wipers)
+      const wsGroup = new THREE.Group();
+      wsGroup.position.set(0, 0.8, -0.46);
+      wsGroup.rotation.x = 0.48;
+      const wsGlass = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.32, 0.54, 0.05)), canopyMat);
+      const wsTop = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.44, 0.085, 0.085)), frameSteel); wsTop.position.y = 0.27;
+      const wsBot = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.44, 0.085, 0.085)), frameSteel); wsBot.position.y = -0.27;
+      const wsL = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.085, 0.6, 0.085)), frameSteel); wsL.position.x = -0.69;
+      const wsR = wsL.clone(); wsR.position.x = 0.69;
+      const wsMid = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.05, 0.54, 0.075)), frameSteel);
+      const wiperGeo = this.trackGeo(new THREE.BoxGeometry(0.3, 0.022, 0.028));
+      const wpL = new THREE.Mesh(wiperGeo, bedlinerMat); wpL.position.set(-0.33, -0.17, -0.04); wpL.rotation.z = 0.2;
+      const wpR = new THREE.Mesh(wiperGeo, bedlinerMat); wpR.position.set(0.31, -0.17, -0.04); wpR.rotation.z = 0.2;
+      wsGroup.add(wsGlass, wsTop, wsBot, wsL, wsR, wsMid, wpL, wpR);
+      group.add(wsGroup);
+
+      // 7. Compact slim LED off-road lightbar (recessed dark aluminum housing + 6 small optic lenses)
+      const lbHousing = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.12, 0.075, 0.1)), bedlinerMat);
+      lbHousing.position.set(0, 1.13, -0.32);
+      group.add(lbHousing);
+      const lbPodGeo = this.trackGeo(new THREE.BoxGeometry(0.11, 0.038, 0.035));
+      for (let i = 0; i < 6; i++) {
+        const pod = new THREE.Mesh(lbPodGeo, ledMat);
+        pod.position.set(-0.42 + i * 0.168, 1.13, -0.375);
+        group.add(pod);
+      }
+
+      // 8. Crisp triangulated tubular steel rollcage (straight welded struts + forged corner joints + side rock-sliders)
+      const jointGeo = this.trackGeo(new THREE.SphereGeometry(0.052, 8, 6));
+      for (const s of [-1, 1]) {
+        const pA = new THREE.Vector3(s * 0.72, 0.54, -0.6);
+        const pRoofF = new THREE.Vector3(s * 0.72, 1.07, -0.28);
+        const pRoofR = new THREE.Vector3(s * 0.72, 1.07, 0.72);
+        const pBed = new THREE.Vector3(s * 0.72, 0.54, 1.88);
+        const pBBase = new THREE.Vector3(s * 0.72, 0.52, 0.68);
+        const pDiag = new THREE.Vector3(s * 0.54, 0.22, 1.56);
+
+        addStraightStrut(pA, pRoofF, 0.044);
+        addStraightStrut(pRoofF, pRoofR, 0.044);
+        addStraightStrut(pRoofR, pBed, 0.044);
+        addStraightStrut(pBBase, pRoofR, 0.042);
+        addStraightStrut(pRoofR, pDiag, 0.038);
+
+        for (const jp of [pRoofF, pRoofR]) {
+          const j = new THREE.Mesh(jointGeo, frameSteel);
+          j.position.copy(jp);
+          group.add(j);
+        }
+
+        // Side rock-slider running boards
+        const stepBar = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.16, 0.075, 1.44)), frameSteel);
+        stepBar.position.set(s * 0.86, -0.1, 0.04);
+        group.add(stepBar);
+        // Side mirrors attached to A-pillar
+        const mir = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.13, 0.17, 0.08)), bedlinerMat);
+        mir.position.set(s * 0.86, 0.73, -0.49);
+        group.add(mir);
+      }
+      // Roof rack deck + crossbars supporting the turret cleanly
+      const roofDeck = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.44, 0.08, 1.0)), darkSteel);
+      roofDeck.position.set(0, 1.07, 0.22);
+      group.add(roofDeck);
+      const rearCross = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.042, 0.042, 1.44, 8)).rotateZ(Math.PI / 2), frameSteel);
+      rearCross.position.set(0, 0.9, 1.06);
+      group.add(rearCross);
+
+      // 9. Sculpted matte-black wheel-arch fender flares (4 corners aligned over tires at z = ±1.28)
+      const flareGeo = this.trackGeo(createBuggyFenderFlareGeo(0.62, 0.34, 0.12));
+      for (const [fx, fz] of [
+        [-0.98, -1.28],
+        [0.98, -1.28],
+        [-0.98, 1.28],
+        [0.98, 1.28],
+      ] as [number, number][]) {
+        const fl = new THREE.Mesh(flareGeo, bedlinerMat);
+        fl.position.set(fx, -0.02, fz);
+        fl.castShadow = true;
+        group.add(fl);
+      }
+
+      // 10. Rear cargo bed gear (ammo crate + fuel jerry can), twin exhaust pipes, rear steel bumper & flanking deep-red taillights
+      const crate = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.54, 0.28, 0.46)), desertTrimMat);
+      crate.position.set(-0.28, 0.32, 1.26);
+      const jerryCan = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.24, 0.34, 0.34)), caliperRedMat);
+      jerryCan.position.set(0.36, 0.35, 1.2);
+      const rBumper = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.74, 0.2, 0.22)), frameSteel);
+      rBumper.position.set(0, -0.02, 2.08);
+      const exPipeGeo = this.trackGeo(new THREE.CylinderGeometry(0.052, 0.058, 0.42, 8)).rotateX(Math.PI / 2);
+      const exL = new THREE.Mesh(exPipeGeo, chromeMat); exL.position.set(-0.56, -0.14, 2.16);
+      const exR = exL.clone(); exR.position.x = 0.56;
+      const tailHouseGeo = this.trackGeo(new THREE.BoxGeometry(0.18, 0.25, 0.08));
+      const tailLensGeo = this.trackGeo(new THREE.BoxGeometry(0.12, 0.19, 0.05));
+      for (const s of [-1, 1]) {
+        const th = new THREE.Mesh(tailHouseGeo, bedlinerMat); th.position.set(s * 0.72, 0.22, 2.06);
+        const tl = new THREE.Mesh(tailLensGeo, tailLedMat); tl.position.set(s * 0.72, 0.22, 2.09);
+        group.add(th, tl);
+      }
+      group.add(crate, jerryCan, rBumper, exL, exR);
+
+      // 11. Subtle underbody recessed hover-lift ring thrusters
+      const liftRingGeo = this.trackGeo(new THREE.TorusGeometry(0.26, 0.036, 6, 12)).rotateX(Math.PI / 2);
+      for (const [lx, lz] of [[-0.5, -0.78], [0.5, -0.78], [-0.5, 0.78], [0.5, 0.78]] as [number, number][]) {
+        const lr = new THREE.Mesh(liftRingGeo, thrusterMat);
+        lr.position.set(lx, -0.25, lz);
+        group.add(lr);
+      }
+
+      // 12. 4 chunky mud-terrain treaded tires + deep-dish beadlock alloys + brake rotors + A-arm suspension + coilover shocks
+      const wheelRadius = 0.54;
+      const wheelParts = createWheelGeometry(wheelRadius, 0.44, 20, true);
+      const tireGeo = this.trackGeo(wheelParts.tire);
+      const rimGeo = this.trackGeo(wheelParts.rim);
+      const brakeGeo = this.trackGeo(wheelParts.brake);
+      const armGeo = this.trackGeo(new THREE.BoxGeometry(0.62, 0.065, 0.1));
+      const shockGeo = this.trackGeo(new THREE.CylinderGeometry(0.055, 0.055, 0.54, 8));
+      const coilGeo = this.trackGeo(new THREE.CylinderGeometry(0.075, 0.075, 0.34, 8));
+
+      for (const [wx, wz, isFront] of [
+        [-1.02, -1.28, true],
+        [1.02, -1.28, true],
+        [-1.02, 1.28, false],
+        [1.02, 1.28, false],
+      ] as [number, number, boolean][]) {
+        const s = wx > 0 ? 1 : -1;
+        const armUp = new THREE.Mesh(armGeo, frameSteel);
+        armUp.position.set(s * 0.7, -0.18, wz);
+        armUp.rotation.z = s * -0.16;
+        const armLow = new THREE.Mesh(armGeo, frameSteel);
+        armLow.position.set(s * 0.7, -0.34, wz);
+        armLow.rotation.z = s * -0.06;
+        const shock = new THREE.Mesh(shockGeo, alloyMat);
+        shock.position.set(s * 0.75, -0.04, wz);
+        shock.rotation.z = s * 0.24;
+        const coil = new THREE.Mesh(coilGeo, coilMat);
+        coil.position.set(s * 0.75, -0.04, wz);
+        coil.rotation.z = s * 0.24;
+        group.add(armUp, armLow, shock, coil);
+
+        const steerPivot = new THREE.Group();
+        steerPivot.position.set(wx, -0.34, wz);
+        const spinMesh = new THREE.Group();
+        const tire = new THREE.Mesh(tireGeo, tireRubberMat);
+        tire.castShadow = true;
+        const rim = new THREE.Mesh(rimGeo, darkAlloyMat);
+        const rotor = new THREE.Mesh(brakeGeo, brakeDiscMat);
+        if (wx < 0) {
+          rim.rotation.y = Math.PI;
+          rotor.rotation.y = Math.PI;
+        }
+        spinMesh.add(tire, rim, rotor);
+        steerPivot.add(spinMesh);
+        group.add(steerPivot);
+        wheels.push({ steerPivot, spinMesh, isFront, radius: wheelRadius });
+      }
+
+      // 13. Tailgate-mounted Spare Tire Carrier
+      const carrierFrame = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.14, 0.34, 0.22)), frameSteel);
+      carrierFrame.position.set(0, 0.24, 2.08);
+      const spare = new THREE.Group();
+      spare.position.set(0, 0.34, 2.3);
+      spare.rotation.y = Math.PI / 2;
+      spare.rotation.z = -0.12;
+      const spareTire = new THREE.Mesh(tireGeo, tireRubberMat);
+      const spareRim = new THREE.Mesh(rimGeo, darkAlloyMat);
+      spare.add(spareTire, spareRim);
+      spare.scale.setScalar(0.82);
+      group.add(carrierFrame, spare);
+
+      // 14. Welded Armored Roof Turret Ring + chamfered gun shield + ammo box + heavy barrel w/ muzzle brake
+      turretYawGroup.position.set(0, 1.14, 0.24);
+      const ringPlate = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.46, 0.5, 0.14, 14)), frameSteel);
+      turretYawGroup.add(ringPlate);
+
+      turretPitchGroup.position.set(0, 0.24, 0);
+      const receiver = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.28, 0.24, 0.62)), darkSteel);
+      const ammoBox = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.22, 0.22, 0.34)), bodyMat);
+      ammoBox.position.set(-0.26, -0.02, 0.02);
+      const shieldC = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.46, 0.34, 0.06)), bodyMat);
+      shieldC.position.set(0, 0.06, -0.32);
+      shieldC.rotation.x = -0.18;
+      const shieldL = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.22, 0.32, 0.06)), bodyMat);
+      shieldL.position.set(-0.32, 0.06, -0.24);
+      shieldL.rotation.y = 0.55;
+      const shieldR = shieldL.clone();
+      shieldR.position.x = 0.32;
+      shieldR.rotation.y = -0.55;
+      const barrel = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.052, 0.072, 1.88, 10)).rotateX(Math.PI / 2), darkAlloyMat);
+      barrel.position.set(0, 0, -0.96);
+      const muzzleBrake = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.088, 0.082, 0.22, 10)).rotateX(Math.PI / 2), frameSteel);
+      muzzleBrake.position.set(0, 0, -1.86);
+      const mTip = new THREE.Object3D(); mTip.position.set(0, 0, -2.0);
+      muzzleAnchors.push(mTip);
+      turretPitchGroup.add(receiver, ammoBox, shieldC, shieldL, shieldR, barrel, muzzleBrake, mTip);
+      group.add(turretYawGroup);
+
+      return { group, thrusterMat, vtolFans, wheels, turretYawGroup, turretPitchGroup, muzzleAnchors };
+    } else {
+      // === 6. VALKYRIE SHUTTLE (Gloss pearl-white & metallic cobalt twin-boom spacecraft w/ intake cowlings, canards, landing skids & framed glass) ===
+      const bodyMat = this.trackMat(
+        new THREE.MeshPhysicalMaterial({
+          color: 0xe6ebf2,
+          roughness: 0.18,
+          metalness: 0.35,
+          clearcoat: 0.92,
+          clearcoatRoughness: 0.06,
+        })
+      );
+      const cobaltMat = this.trackMat(
+        new THREE.MeshPhysicalMaterial({
+          color: 0x1d4ed8,
+          roughness: 0.24,
+          metalness: 0.68,
+          clearcoat: 0.85,
+          clearcoatRoughness: 0.08,
+        })
+      );
+      const thrusterMat = this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 2.0, 3.3) }));
+
+      const hull = new THREE.Mesh(this.trackGeo(createTwinBoomShuttleHullGeo()), bodyMat);
+      hull.castShadow = true;
+      hull.receiveShadow = true;
+      group.add(hull);
+
+      // Charcoal belly heat-shield + sleek swept forward canards
+      const belly = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.65, 0.12, 3.9)), bedlinerMat);
+      belly.position.set(0, -0.46, 0.08);
+      const canardGeo = this.trackGeo(createAeroCanardGeo(0.76, 0.48));
+      const canR = new THREE.Mesh(canardGeo, cobaltMat); canR.position.set(0.74, -0.02, -1.68);
+      const canL = new THREE.Mesh(canardGeo, cobaltMat); canL.rotation.z = Math.PI; canL.position.set(-0.74, -0.02, -1.68);
+      group.add(belly, canL, canR);
+
+      // Recessed sculpted cockpit glass sitting flush inside pearl nose fuselage + bow arch frame
+      const canopyGeo = this.trackGeo(createCurvedCabinGlassGeo(2.65, 0.72, 1.46, false));
+      canopyGeo.translate(0, 0.56, -0.78);
+      const canopy = new THREE.Mesh(canopyGeo, canopyMat);
+      const arch = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.36, 0.07, 0.09)), darkSteel);
+      arch.position.set(0, 0.74, -1.0);
+      group.add(canopy, arch);
+
+      // Twin tapered aerodynamic side booms + turbine intake cowlings + canted tail stabilizers + aviation nav lights
+      const boomGeo = this.trackGeo(new THREE.CylinderGeometry(0.28, 0.38, 5.2, 14)).rotateX(Math.PI / 2);
+      const cowlGeo = this.trackGeo(new THREE.TorusGeometry(0.29, 0.06, 8, 14));
+      const boomL = new THREE.Mesh(boomGeo, cobaltMat); boomL.position.set(-2.05, -0.05, 0.22);
+      const boomR = new THREE.Mesh(boomGeo, cobaltMat); boomR.position.set(2.05, -0.05, 0.22);
+      const cowlL = new THREE.Mesh(cowlGeo, chromeMat); cowlL.position.set(-2.05, -0.05, -2.35);
+      const cowlR = cowlL.clone(); cowlR.position.x = 2.05;
+      const boreGeo = this.trackGeo(new THREE.CircleGeometry(0.25, 12));
+      const boreL = new THREE.Mesh(boreGeo, bedlinerMat); boreL.rotation.y = Math.PI; boreL.position.set(-2.05, -0.05, -2.38);
+      const boreR = boreL.clone(); boreR.position.x = 2.05;
+      boomL.castShadow = true;
+      boomR.castShadow = true;
+
+      const finShape = new THREE.Shape();
+      finShape.moveTo(0, 0);
+      finShape.lineTo(1.25, 0);
+      finShape.lineTo(0.95, 0.92);
+      finShape.lineTo(0.2, 0.85);
+      finShape.closePath();
+      const finGeo = this.trackGeo(
+        normalizeGeo(
+          new THREE.ExtrudeGeometry(finShape, {
+            depth: 0.09,
+            bevelEnabled: true,
+            bevelThickness: 0.025,
+            bevelSize: 0.02,
+            bevelSegments: 1,
+          }).center().rotateY(Math.PI / 2)
+        )
+      );
+      const finL = new THREE.Mesh(finGeo, cobaltMat);
+      finL.position.set(-2.12, 0.58, 2.05);
+      finL.rotation.z = 0.24;
+      const finR = new THREE.Mesh(finGeo, cobaltMat);
+      finR.position.set(2.12, 0.58, 2.05);
+      finR.rotation.z = -0.24;
+      const navL = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.065, 8, 6)), redNavMat);
+      navL.position.set(-2.28, 0.96, 2.38);
+      const navR = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.065, 8, 6)), greenNavMat);
+      navR.position.set(2.28, 0.96, 2.38);
+      group.add(boomL, boomR, cowlL, cowlR, boreL, boreR, finL, finR, navL, navR);
+
+      // 4 sculpted ducted VTOL fan shrouds on twin booms
+      for (const [fx, fz] of [[-2.05, -1.55], [2.05, -1.55], [-2.05, 1.85], [2.05, 1.85]] as [number, number][]) {
+        const pivot = new THREE.Group();
+        pivot.position.set(fx, -0.35, fz);
+        pivot.add(new THREE.Mesh(fanGeo, darkSteel));
+        const glow = new THREE.Mesh(this.trackGeo(new THREE.TorusGeometry(0.38, 0.055, 6, 12)).rotateX(Math.PI / 2), thrusterMat);
+        glow.position.y = -0.22;
+        pivot.add(glow);
+        group.add(pivot);
+        vtolFans.push(pivot);
+      }
+
+      // Twin rear exhaust cones & crisp LED navigation bars
+      const exHGeo = this.trackGeo(new THREE.CylinderGeometry(0.24, 0.29, 0.48, 12)).rotateX(Math.PI / 2);
+      const exGeo = this.trackGeo(new THREE.CylinderGeometry(0.16, 0.22, 0.36, 12)).rotateX(Math.PI / 2);
+      const exHL = new THREE.Mesh(exHGeo, frameSteel); exHL.position.set(-0.46, 0.02, 2.55);
+      const exHR = exHL.clone(); exHR.position.x = 0.46;
+      const exL = new THREE.Mesh(exGeo, thrusterMat); exL.position.set(-0.46, 0.02, 2.78);
+      const exR = exL.clone(); exR.position.x = 0.46;
+      const hlL = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.32, 0.075, 0.12)), ledMat);
+      hlL.position.set(-0.62, 0.05, -2.55);
+      const hlR = hlL.clone(); hlR.position.x = 0.62;
+      const tail = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.48, 0.075, 0.08)), tailLedMat);
+      tail.position.set(0, 0.16, 2.66);
+      group.add(exHL, exHR, exL, exR, hlL, hlR, tail);
+
+      // Twin dorsal plasma lances on recessed turret ring
+      turretYawGroup.position.set(0, 0.68, 0.62);
+      turretPitchGroup.position.set(0, 0.14, 0);
+      const hub = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.32, 0.44, 0.24, 14)), darkSteel);
+      const cowling = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.95, 0.22, 0.56)), cobaltMat);
+      const lanceGeo = this.trackGeo(new THREE.CylinderGeometry(0.048, 0.068, 1.75, 10)).rotateX(Math.PI / 2);
+      const lL = new THREE.Mesh(lanceGeo, alloyMat); lL.position.set(-0.42, 0, -0.82);
+      const lR = new THREE.Mesh(lanceGeo, alloyMat); lR.position.set(0.42, 0, -0.82);
+      const mL = new THREE.Object3D(); mL.position.set(-0.42, 0, -1.72);
+      const mR = new THREE.Object3D(); mR.position.set(0.42, 0, -1.72);
+      muzzleAnchors.push(mL, mR);
+      turretPitchGroup.add(hub, cowling, lL, lR, mL, mR);
+      group.add(turretYawGroup);
+
+      return { group, thrusterMat, vtolFans, wheels, turretYawGroup, turretPitchGroup, muzzleAnchors };
+    }
+  }
+
+  private buildVehicles() {
+    // 14 stealable vehicles spanning all 6 classes (first 6 right around spawn, 8 more patrolling streets infinitely!)
+    const spawns: { id: VehicleClassId; x: number; z: number; yaw: number; cruiseSpeed: number }[] = [
+      { id: 'interceptor', x: -3.8, z: 4.5, yaw: 0, cruiseSpeed: 0 },
+      { id: 'tank', x: 4.5, z: -4.5, yaw: 0, cruiseSpeed: 0 },
+      { id: 'bike', x: -4.2, z: 22.0, yaw: Math.PI, cruiseSpeed: 0 },
+      { id: 'sedan', x: 4.4, z: 12.5, yaw: 0, cruiseSpeed: 0 },
+      { id: 'buggy', x: -12.5, z: 1.5, yaw: Math.PI / 2, cruiseSpeed: 0 },
+      { id: 'striker', x: 14.5, z: -2.0, yaw: -Math.PI / 2, cruiseSpeed: 0 },
+      { id: 'sedan', x: 0, z: -42, yaw: 0, cruiseSpeed: 7.5 },
+      { id: 'buggy', x: 64, z: 12, yaw: Math.PI, cruiseSpeed: 8.5 },
+      { id: 'bike', x: -64, z: -18, yaw: 0, cruiseSpeed: 10.5 },
+      { id: 'striker', x: 26, z: 64, yaw: Math.PI / 2, cruiseSpeed: 7.0 },
+      { id: 'sedan', x: -24, z: -64, yaw: -Math.PI / 2, cruiseSpeed: 7.8 },
+      { id: 'interceptor', x: 64, z: -48, yaw: 0, cruiseSpeed: 0 },
+      { id: 'tank', x: -64, z: 48, yaw: Math.PI / 2, cruiseSpeed: 0 },
+      { id: 'buggy', x: 12, z: 96, yaw: Math.PI, cruiseSpeed: 6.5 },
+    ];
+
+    for (const sp of spawns) {
+      const spec = VEHICLE_SPECS[sp.id];
+      const built = this.createVehicleMesh(sp.id);
+      built.group.position.set(sp.x, spec.hoverY, sp.z);
+      built.group.rotation.y = sp.yaw;
+      this.scene.add(built.group);
+      this.vehicles.push({
+        id: sp.id,
+        spec,
+        group: built.group,
+        pos: new THREE.Vector3(sp.x, spec.hoverY, sp.z),
+        yaw: sp.yaw,
+        bank: 0,
+        pitch: 0,
+        speed: 0,
+        velX: 0,
+        velY: 0,
+        velZ: 0,
+        primaryTimer: 0,
+        secondaryTimer: 0,
+        dashTimer: 0,
+        cruiseSpeed: sp.cruiseSpeed,
+        thrusterMat: built.thrusterMat,
+        vtolFans: built.vtolFans,
+        wheels: built.wheels,
+        turretYawGroup: built.turretYawGroup,
+        turretPitchGroup: built.turretPitchGroup,
+        muzzleAnchors: built.muzzleAnchors,
+        trailMesh: built.trailMesh,
+      });
+    }
+  }
+
+  private relocateVehicleAhead(v: PilotableVehicle, center: THREE.Vector3) {
+    const useNS = Math.random() < 0.5;
+    const roadSnap = Math.round(((useNS ? center.x : center.z) + (Math.random() - 0.5) * 140) / 64) * 64;
+    const laneOffset = Math.random() < 0.5 ? -4.2 : 4.2;
+    const aheadDist = 52 + Math.random() * 88;
+    const dir = Math.random() < 0.5 ? 1 : -1;
+    const nx = useNS ? roadSnap + laneOffset : center.x + dir * aheadDist;
+    const nz = useNS ? center.z + dir * aheadDist : roadSnap + laneOffset;
+    v.pos.set(nx, v.spec.hoverY, nz);
+    v.yaw = useNS ? (dir > 0 ? Math.PI : 0) : dir > 0 ? -Math.PI / 2 : Math.PI / 2;
+    v.speed = 0;
+    v.velX = 0;
+    v.velY = 0;
+    v.velZ = 0;
+    v.group.position.copy(v.pos);
+    v.group.rotation.set(0, v.yaw, 0, 'YXZ');
+  }
+
+  private buildDronePool() {
+    // Aerodynamic LatheGeometry capsule disc + 4 curved TubeGeometry rotor arms + ducts
+    const bodyGeo = this.trackGeo(createSecurityDroneBodyGeo());
+    const bladeGeo = this.trackGeo(new THREE.CylinderGeometry(0.28, 0.28, 0.025, 10));
+    const eyeGeo = this.trackGeo(new THREE.SphereGeometry(0.22, 10, 8));
+
+    const bodyMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x262f3b, roughness: 0.34, metalness: 0.86 })
+    );
+    const rotorMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x11161c, roughness: 0.5, metalness: 0.65, transparent: true, opacity: 0.72 })
+    );
+
+    for (let i = 0; i < MAX_DRONES; i++) {
+      const group = new THREE.Group();
+      const body = new THREE.Mesh(bodyGeo, bodyMat);
+      body.castShadow = true;
+      const rotorGroup = new THREE.Group();
+      for (let r = 0; r < 4; r++) {
+        const ang = (r * Math.PI) / 2 + Math.PI / 4;
+        const blade = new THREE.Mesh(bladeGeo, rotorMat);
+        blade.position.set(Math.cos(ang) * 1.18, 0.09, Math.sin(ang) * 1.18);
+        rotorGroup.add(blade);
+      }
+      const eyeMat = this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 2.2, 3.6) }));
+      const eye = new THREE.Mesh(eyeGeo, eyeMat);
+      eye.position.set(0, -0.05, 0.62);
+      group.add(body, rotorGroup, eye);
+      group.visible = false;
+      this.scene.add(group);
+
+      this.drones.push({
+        active: false,
+        group,
+        rotorGroup,
+        eyeMat,
+        pos: new THREE.Vector3(),
+        homeX: 0,
+        homeZ: 0,
+        patrolAngle: (i / MAX_DRONES) * Math.PI * 2,
+        hp: 85,
+        maxHp: 85,
+        phase: 'patrol',
+        fireCooldown: 1.5,
+        stunTimer: 0,
+        bobPhase: i * 1.1,
+      });
+    }
+  }
+
+  private buildRobotPool() {
+    // Sculpted articulated humanoid tactical combat mech (V-taper chest armor, neck collar, angled helmet, full segmented arms & legs, wide grounded boots)
+    const armorMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x3a4654, roughness: 0.38, metalness: 0.78 })
+    );
+    const accentMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.44, metalness: 0.48 })
+    );
+    const jointMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.56, metalness: 0.65 })
+    );
+
+    const chestGeo = this.trackGeo(createHumanoidChestGeo());
+    const helmetGeo = this.trackGeo(createHumanoidHelmetGeo());
+    const pelvisGeo = this.trackGeo(new THREE.CylinderGeometry(0.28, 0.24, 0.26, 8));
+    pelvisGeo.scale(1.22, 1.0, 0.92);
+    const neckGeo = this.trackGeo(new THREE.CylinderGeometry(0.11, 0.14, 0.18, 8));
+    const packGeo = this.trackGeo(new THREE.BoxGeometry(0.48, 0.56, 0.24));
+    const ventGeo = this.trackGeo(new THREE.CylinderGeometry(0.06, 0.08, 0.22, 8));
+    const visorGeo = this.trackGeo(new THREE.BoxGeometry(0.28, 0.075, 0.1));
+    const hipBallGeo = this.trackGeo(new THREE.SphereGeometry(0.13, 8, 6));
+    const thighGeo = this.trackGeo(new THREE.CylinderGeometry(0.13, 0.1, 0.5, 8));
+    const kneeGeo = this.trackGeo(new THREE.SphereGeometry(0.11, 8, 6));
+    const shinGeo = this.trackGeo(new THREE.CylinderGeometry(0.13, 0.095, 0.54, 8));
+    const shinPlateGeo = this.trackGeo(new THREE.BoxGeometry(0.16, 0.42, 0.1));
+    const footGeo = this.trackGeo(new THREE.BoxGeometry(0.24, 0.12, 0.44));
+    const pauldronGeo = this.trackGeo(new THREE.SphereGeometry(0.21, 10, 8));
+    pauldronGeo.scale(1.1, 0.85, 1.05);
+    const upperArmGeo = this.trackGeo(new THREE.CylinderGeometry(0.085, 0.075, 0.36, 8));
+    const elbowGeo = this.trackGeo(new THREE.SphereGeometry(0.085, 8, 6));
+    const forearmGeo = this.trackGeo(new THREE.CylinderGeometry(0.095, 0.08, 0.34, 8));
+    const gunGeo = this.trackGeo(new THREE.CylinderGeometry(0.045, 0.06, 0.72, 8));
+    gunGeo.rotateX(Math.PI / 2);
+
+    for (let i = 0; i < MAX_ROBOTS; i++) {
+      const group = new THREE.Group();
+      const visorMat = this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 2.2, 3.4) }));
+
+      // Grounded humanoid torso & reactor pack (pivot at ground y = 0)
+      const pelvis = new THREE.Mesh(pelvisGeo, jointMat);
+      pelvis.position.set(0, 1.15, 0);
+      const abdomen = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.24, 0.2, 0.26, 8)), jointMat);
+      abdomen.position.set(0, 1.36, 0);
+      const chest = new THREE.Mesh(chestGeo, armorMat);
+      chest.position.set(0, 1.78, 0);
+      chest.castShadow = true;
+      const chestTrim = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.54, 0.12, 0.12)), accentMat);
+      chestTrim.position.set(0, 1.96, 0.32);
+
+      // Angled reactor backpack with dual exhaust vents
+      const pack = new THREE.Mesh(packGeo, jointMat);
+      pack.position.set(0, 1.78, -0.34);
+      const core = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.1, 8, 6)), visorMat);
+      core.position.set(0, 1.8, -0.47);
+      const ventL = new THREE.Mesh(ventGeo, armorMat); ventL.position.set(-0.15, 2.08, -0.34);
+      const ventR = new THREE.Mesh(ventGeo, armorMat); ventR.position.set(0.15, 2.08, -0.34);
+
+      // Neck collar & angular tactical helmet with recessed visor
+      const neck = new THREE.Mesh(neckGeo, jointMat);
+      neck.position.set(0, 2.24, 0);
+      const headGroup = new THREE.Group();
+      headGroup.position.set(0, 2.4, 0);
+      const head = new THREE.Mesh(helmetGeo, armorMat);
+      head.castShadow = true;
+      const visor = new THREE.Mesh(visorGeo, visorMat);
+      visor.position.set(0, 0.01, 0.19);
+      const antenna = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.012, 0.018, 0.26, 6)), accentMat);
+      antenna.position.set(0.15, 0.2, -0.06);
+      headGroup.add(head, visor, antenna);
+
+      // Full segmented articulated legs (thigh + knee + contoured shin + armored boot flush at y=0)
+      const makeLeg = (side: number) => {
+        const hip = new THREE.Group();
+        hip.position.set(side * 0.24, 1.12, 0);
+        const hipBall = new THREE.Mesh(hipBallGeo, jointMat);
+        const thigh = new THREE.Mesh(thighGeo, jointMat);
+        thigh.position.set(0, -0.26, 0);
+        const thighArmor = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.17, 0.34, 0.22)), armorMat);
+        thighArmor.position.set(0, -0.26, 0.03);
+        const knee = new THREE.Mesh(kneeGeo, accentMat);
+        knee.position.set(0, -0.52, 0.08);
+        const shin = new THREE.Mesh(shinGeo, armorMat);
+        shin.position.set(0, -0.79, 0);
+        shin.castShadow = true;
+        const shinPlate = new THREE.Mesh(shinPlateGeo, accentMat);
+        shinPlate.position.set(0, -0.76, 0.12);
+        const foot = new THREE.Mesh(footGeo, jointMat);
+        foot.position.set(0, -1.06, 0.09);
+        const toe = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.22, 0.08, 0.18)), accentMat);
+        toe.position.set(0, -1.07, 0.26);
+        hip.add(hipBall, thigh, thighArmor, knee, shin, shinPlate, foot, toe);
+        return hip;
+      };
+      const hipL = makeLeg(-1);
+      const hipR = makeLeg(1);
+
+      // Full segmented arms (pauldron + upper arm + elbow + forearm + tactical plasma rifle)
+      const makeArm = (side: number) => {
+        const arm = new THREE.Group();
+        arm.position.set(side * 0.58, 2.02, 0);
+        const sh = new THREE.Mesh(pauldronGeo, accentMat);
+        sh.castShadow = true;
+        const uArm = new THREE.Mesh(upperArmGeo, jointMat);
+        uArm.position.set(0, -0.22, 0.04);
+        uArm.rotation.x = 0.28;
+        const elbow = new THREE.Mesh(elbowGeo, armorMat);
+        elbow.position.set(0, -0.38, 0.1);
+        const fArm = new THREE.Mesh(forearmGeo, armorMat);
+        fArm.position.set(0, -0.44, 0.28);
+        fArm.rotation.x = Math.PI / 2 - 0.12;
+        const gun = new THREE.Mesh(gunGeo, jointMat);
+        gun.position.set(0, -0.44, 0.56);
+        const muzzleGlow = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.036, 6, 6)), visorMat);
+        muzzleGlow.position.set(0, -0.44, 0.93);
+        arm.add(sh, uArm, elbow, fArm, gun, muzzleGlow);
+        return arm;
+      };
+      const armL = makeArm(-1);
+      const armR = makeArm(1);
+
+      group.add(pelvis, abdomen, chest, chestTrim, pack, core, ventL, ventR, neck, headGroup, hipL, hipR, armL, armR);
+      group.visible = false;
+      this.scene.add(group);
+
+      this.robots.push({
+        active: false,
+        group,
+        hipL,
+        hipR,
+        armL,
+        armR,
+        headGroup,
+        visorMat,
+        pos: new THREE.Vector3(),
+        homeX: 0,
+        homeZ: 0,
+        patrolAngle: (i / MAX_ROBOTS) * Math.PI * 2,
+        stridePhase: i * 0.85,
+        yaw: 0,
+        hp: 135,
+        maxHp: 135,
+        phase: 'patrol',
+        fireCooldown: 1.4,
+        stunTimer: 0,
+      });
+    }
+  }
+
+  private buildProjectileAndFxPools() {
+    const projGeo = this.trackGeo(new THREE.SphereGeometry(0.24, 6, 6));
+    for (let i = 0; i < MAX_PROJECTILES; i++) {
+      const mat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0x22d3ee }));
+      const mesh = new THREE.Mesh(projGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.projectiles.push({
+        active: false,
+        mesh,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        fromPlayer: true,
+        damage: 20,
+        splashRadius: 0,
+        life: 0,
+        homingTargetIdx: -1,
+        colorHex: 0x22d3ee,
+      });
+    }
+
+    const ringGeo = this.trackGeo(new THREE.TorusGeometry(1.0, 0.08, 6, 24));
+    ringGeo.rotateX(Math.PI / 2);
+    for (let i = 0; i < MAX_RINGS; i++) {
+      const mat = this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0x22d3ee,
+          transparent: true,
+          opacity: 0.9,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      const mesh = new THREE.Mesh(ringGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.rings.push({ active: false, mesh, age: 0, duration: 0.45, maxScale: 10 });
+    }
+
+    const beamGeo = this.trackGeo(new THREE.CylinderGeometry(0.06, 0.06, 1.0, 6));
+    beamGeo.rotateX(Math.PI / 2);
+    for (let i = 0; i < MAX_BEAMS; i++) {
+      const mat = this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: new THREE.Color(2.4, 0.9, 3.6),
+          transparent: true,
+          opacity: 0.95,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      const mesh = new THREE.Mesh(beamGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.beams.push({ active: false, mesh, age: 0, duration: 0.2 });
+    }
+
+    const partGeo = this.trackGeo(new THREE.BoxGeometry(0.28, 0.28, 0.28));
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      const mat = this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0xf97316,
+          transparent: true,
+          opacity: 1,
+        })
+      );
+      const mesh = new THREE.Mesh(partGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.particles.push({
+        active: false,
+        mesh,
+        vel: new THREE.Vector3(),
+        age: 0,
+        duration: 0.5,
+      });
+    }
+  }
+
+  private buildPickupPool() {
+    const orbGeo = this.trackGeo(new THREE.OctahedronGeometry(0.55, 0));
+    const hpMat = this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 3.2, 1.1) }));
+    const shMat = this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 2.2, 3.6) }));
+
+    for (let i = 0; i < MAX_PICKUPS; i++) {
+      const kind: 'hp' | 'shield' = i % 2 === 0 ? 'hp' : 'shield';
+      const mesh = new THREE.Mesh(orbGeo, kind === 'hp' ? hpMat : shMat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.pickups.push({
+        active: false,
+        kind,
+        mesh,
+        pos: new THREE.Vector3(),
+        bobPhase: i * 0.9,
+        respawnTimer: 0,
+      });
+    }
+  }
+
+  private spawnInitialAroundPlayer(center: THREE.Vector3) {
+    // Spawn initial drones on nearby street corridors
+    const diff = DIFFICULTY_CONFIGS[this.difficulty];
+    const activeDrones = Math.max(1, Math.round(this.droneCap * diff.enemyCountMult));
+    for (let i = 0; i < this.droneCap; i++) {
+      if (i < activeDrones) this.respawnDrone(this.drones[i], center, i);
+    }
+
+    // Spawn initial ground combat robots on nearby streets/plazas
+    const activeRobots = Math.max(2, Math.round(this.robotCap * diff.enemyCountMult));
+    for (let i = 0; i < this.robotCap; i++) {
+      if (i < activeRobots) this.respawnRobot(this.robots[i], center, i);
+    }
+
+    // Scatter permanent road pickups (indices 0..7)
+    const offsets: [number, number][] = [
+      [0, -18], [0, 34], [-18, 0], [18, 0],
+      [64, -14], [-64, 14], [0, -64], [0, 64],
+    ];
+    for (let i = 0; i < offsets.length; i++) {
+      const orb = this.pickups[i];
+      orb.active = true;
+      orb.pos.set(center.x + offsets[i][0], 1.15, center.z + offsets[i][1]);
+      orb.mesh.position.copy(orb.pos);
+      orb.mesh.visible = true;
+    }
+  }
+
+  private respawnDrone(d: EnemyDrone, center: THREE.Vector3, seedIdx: number) {
+    const diff = DIFFICULTY_CONFIGS[this.difficulty];
+    const laneAngle = (seedIdx / Math.max(1, this.droneCap)) * Math.PI * 2 + Math.random() * 0.5;
+    const dist = 34 + Math.random() * 58;
+    const rx = Math.round((center.x + Math.cos(laneAngle) * dist) / 64) * 64 + (Math.random() - 0.5) * 9;
+    const rz = Math.round((center.z + Math.sin(laneAngle) * dist) / 64) * 64 + (Math.random() - 0.5) * 9;
+    d.active = true;
+    d.homeX = rx;
+    d.homeZ = rz;
+    d.pos.set(rx, 4.2 + Math.random() * 4.5, rz);
+    d.maxHp = Math.round(85 * diff.enemyHpMult);
+    d.hp = d.maxHp;
+    d.phase = 'patrol';
+    d.stunTimer = 0;
+    d.fireCooldown = (1.2 + Math.random() * 1.4) * diff.fireIntervalMult;
+    d.eyeMat.color.setRGB(0.25, 2.2, 3.6); // Blue patrol
+    d.group.position.copy(d.pos);
+    d.group.visible = true;
+  }
+
+  private respawnRobot(r: EnemyRobot, center: THREE.Vector3, seedIdx: number) {
+    const diff = DIFFICULTY_CONFIGS[this.difficulty];
+    const laneAngle = (seedIdx / Math.max(1, this.robotCap)) * Math.PI * 2 + 0.35 + Math.random() * 0.4;
+    const dist = 24 + Math.random() * 52;
+    const useNS = seedIdx % 2 === 0;
+    const roadSnap = Math.round(((useNS ? center.x : center.z) + Math.cos(laneAngle) * dist) / 64) * 64;
+    const rx = useNS ? roadSnap + (Math.random() < 0.5 ? -6.2 : 6.2) : center.x + Math.cos(laneAngle) * dist;
+    const rz = useNS ? center.z + Math.sin(laneAngle) * dist : roadSnap + (Math.random() < 0.5 ? -6.2 : 6.2);
+    const groundY = this.city.getSurfaceHeight(rx, rz, 0, 1.0);
+    r.active = true;
+    r.homeX = rx;
+    r.homeZ = rz;
+    r.pos.set(rx, groundY, rz);
+    r.maxHp = Math.round(135 * diff.enemyHpMult);
+    r.hp = r.maxHp;
+    r.phase = 'patrol';
+    r.stunTimer = 0;
+    r.fireCooldown = (1.35 + Math.random() * 1.0) * diff.fireIntervalMult;
+    r.visorMat.color.setRGB(0.35, 2.2, 3.4);
+    r.group.position.copy(r.pos);
+    r.group.visible = true;
+  }
+
+  public setDifficulty(id: DifficultyId) {
+    if (this.difficulty === id) return;
+    this.difficulty = id;
+    const diff = DIFFICULTY_CONFIGS[id];
+    const targetDrones = Math.max(1, Math.round(this.droneCap * diff.enemyCountMult));
+    for (let i = 0; i < MAX_DRONES; i++) {
+      const d = this.drones[i];
+      if (i >= targetDrones) {
+        d.active = false;
+        d.group.visible = false;
+      } else {
+        d.maxHp = Math.round(85 * diff.enemyHpMult);
+        d.hp = Math.min(d.hp, d.maxHp);
+        if (!d.active) {
+          this.respawnDrone(d, this.camera.position, i);
+        }
+      }
+    }
+    const targetRobots = Math.max(2, Math.round(this.robotCap * diff.enemyCountMult));
+    for (let i = 0; i < MAX_ROBOTS; i++) {
+      const r = this.robots[i];
+      if (i >= targetRobots) {
+        r.active = false;
+        r.group.visible = false;
+      } else {
+        r.maxHp = Math.round(135 * diff.enemyHpMult);
+        r.hp = Math.min(r.hp, r.maxHp);
+        if (!r.active) {
+          this.respawnRobot(r, this.camera.position, i);
+        }
+      }
+    }
+  }
+
+  public getDifficulty(): DifficultyId {
+    return this.difficulty;
+  }
+
+  public setDroneCap(cap: number, playerPos: THREE.Vector3) {
+    this.droneCap = THREE.MathUtils.clamp(cap, 0, MAX_DRONES);
+    const diff = DIFFICULTY_CONFIGS[this.difficulty];
+    const targetDrones = Math.max(1, Math.round(this.droneCap * diff.enemyCountMult));
+    for (let i = 0; i < MAX_DRONES; i++) {
+      if (i >= targetDrones) {
+        this.drones[i].active = false;
+        this.drones[i].group.visible = false;
+      } else if (!this.drones[i].active) {
+        this.respawnDrone(this.drones[i], playerPos, i);
+      }
+    }
+  }
+
+  public setWeapon(id: WeaponId) {
+    if (this.activeWeapon === id) return;
+    this.activeWeapon = id;
+    this.weaponModels.forEach((m, i) => {
+      m.visible = i === id;
+    });
+    this.recoilKick = 0.08;
+  }
+
+  public cycleWeapon(dir: number) {
+    const next = ((this.activeWeapon + dir) % 4 + 4) % 4;
+    this.setWeapon(next as WeaponId);
+  }
+
+  public getWeaponId(): WeaponId {
+    return this.activeWeapon;
+  }
+
+  public setAds(active: boolean) {
+    if (this.activeVehicle || this.isDead) {
+      this.isAds = false;
+      return;
+    }
+    this.isAds = active;
+  }
+
+  public toggleAds(): boolean {
+    this.setAds(!this.isAds);
+    return this.isAds;
+  }
+
+  public getIsAds(): boolean {
+    return this.isAds && !this.activeVehicle && !this.isDead;
+  }
+
+  public getAdsZoom(): 1 | 2 | 4 {
+    if (!this.getIsAds()) return 1;
+    return this.activeWeapon === 2 ? 4 : 2;
+  }
+
+  public getAdsFov(baseFov: number): number {
+    if (!this.getIsAds()) return baseFov;
+    return this.activeWeapon === 2 ? 17 : 34;
+  }
+
+  public getLookSensitivityMult(): number {
+    const zoom = this.getAdsZoom();
+    if (zoom === 4) return 0.24;
+    if (zoom === 2) return 0.44;
+    return 1.0;
+  }
+
+  public isInVehicle(): boolean {
+    return this.activeVehicle !== null;
+  }
+
+  public getActiveVehicleSpec(): VehicleSpec | null {
+    return this.activeVehicle ? this.activeVehicle.spec : null;
+  }
+
+  public toggleVehicle(playerPos: THREE.Vector3): boolean {
+    if (this.isDead) return false;
+    this.isAds = false;
+    this.adsBlend = 0;
+    if (this.activeVehicle) {
+      // Exit vehicle cleanly onto nearby surface (works on rooftop helipads, skyways & ground!)
+      const v = this.activeVehicle;
+      const sideX = Math.cos(v.yaw) * 2.8;
+      const sideZ = -Math.sin(v.yaw) * 2.8;
+      const exitX = v.pos.x + sideX;
+      const exitZ = v.pos.z + sideZ;
+      const surfY = this.city.getSurfaceHeight(exitX, exitZ, v.pos.y, 1.5);
+      playerPos.set(exitX, Math.max(surfY + 1.7, v.pos.y), exitZ);
+      this.city.resolveCollision(playerPos, 0.55);
+      v.speed = 0;
+      v.velX = 0;
+      v.velY = 0;
+      v.velZ = 0;
+      v.bank = 0;
+      this.activeVehicle = null;
+      this.maxShield = 100;
+      this.shield = Math.min(this.shield, this.maxShield);
+      this.weaponMount.visible = true;
+      this.audio.updateVehicleEngine(null, 0, false);
+      return false;
+    }
+
+    if (this.nearbyVehicle) {
+      this.activeVehicle = this.nearbyVehicle;
+      this.maxShield = this.activeVehicle.spec.maxShield;
+      this.shield = Math.max(this.shield, this.maxShield * 0.85);
+      this.weaponMount.visible = false;
+      this.audio.playPickup(false);
+      // Stealing a vehicle raises Wanted Level heat!
+      this.addHeat(105);
+      if (this.missionKind === 'deliver') {
+        this.showToast(`Antar ${this.activeVehicle.spec.name} ke titik GPS!`, '#f0abfc', 2.8);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  public respawnPlayer(walkPos: THREE.Vector3) {
+    this.isDead = false;
+    this.isAds = false;
+    this.adsBlend = 0;
+    this.hp = this.maxHp;
+    this.shield = 100;
+    this.maxShield = 100;
+    this.damageFlash = 0;
+    this.timeSinceHit = 10;
+    if (this.activeVehicle) {
+      this.activeVehicle = null;
+      this.weaponMount.visible = true;
+      this.audio.updateVehicleEngine(null, 0, false);
+    }
+    // Clear wanted level on respawn after WASTED
+    this.wantedHeat = 0;
+    this.wantedStars = 0;
+    this.wantedEvading = false;
+    this.wantedEvadeTimer = 0;
+    this.specialActive = false;
+    // Snap safely to nearest clean road center
+    const sx = Math.round(walkPos.x / 64) * 64;
+    const sz = Math.round(walkPos.z / 64) * 64 + 16;
+    walkPos.set(sx, 1.7, sz);
+  }
+
+  public setPhotoModeVisible(inPhotoMode: boolean) {
+    if (inPhotoMode) {
+      this.isAds = false;
+      this.adsBlend = 0;
+    }
+    this.weaponMount.visible = !inPhotoMode && this.activeVehicle === null;
+  }
+
+  private spawnProjectile(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    speed: number,
+    colorHex: number,
+    damage: number,
+    fromPlayer: boolean,
+    splashRadius = 0,
+    scale = 1.0,
+    homingTargetIdx = -1
+  ) {
+    for (let i = 0; i < MAX_PROJECTILES; i++) {
+      const p = this.projectiles[i];
+      if (p.active) continue;
+      p.active = true;
+      p.pos.copy(origin);
+      p.vel.copy(dir).normalize().multiplyScalar(speed);
+      p.fromPlayer = fromPlayer;
+      p.damage = damage;
+      p.splashRadius = splashRadius;
+      p.life = fromPlayer ? 2.6 : 3.2;
+      p.homingTargetIdx = homingTargetIdx;
+      p.colorHex = colorHex;
+      const mat = p.mesh.material as THREE.MeshBasicMaterial;
+      mat.color.setHex(colorHex).multiplyScalar(2.6);
+      p.mesh.scale.setScalar(scale);
+      p.mesh.position.copy(origin);
+      p.mesh.visible = true;
+      return;
+    }
+  }
+
+  private spawnRing(pos: THREE.Vector3, colorHex: number, maxScale: number, duration = 0.45) {
+    for (let i = 0; i < MAX_RINGS; i++) {
+      const r = this.rings[i];
+      if (r.active) continue;
+      r.active = true;
+      r.age = 0;
+      r.duration = duration;
+      r.maxScale = maxScale;
+      (r.mesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex).multiplyScalar(2.2);
+      r.mesh.position.copy(pos);
+      r.mesh.scale.setScalar(0.5);
+      r.mesh.visible = true;
+      return;
+    }
+  }
+
+  private spawnBeam(start: THREE.Vector3, end: THREE.Vector3, colorHex: number) {
+    for (let i = 0; i < MAX_BEAMS; i++) {
+      const b = this.beams[i];
+      if (b.active) continue;
+      b.active = true;
+      b.age = 0;
+      b.duration = 0.22;
+      const dist = Math.max(0.5, start.distanceTo(end));
+      b.mesh.position.copy(start).lerp(end, 0.5);
+      b.mesh.scale.set(1.2, 1.2, dist);
+      b.mesh.lookAt(end);
+      (b.mesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex).multiplyScalar(2.8);
+      b.mesh.visible = true;
+      return;
+    }
+  }
+
+  private spawnBurst(pos: THREE.Vector3, colorHex: number, count = 8, brightness = 2.4) {
+    let spawned = 0;
+    for (let i = 0; i < MAX_PARTICLES && spawned < count; i++) {
+      const pt = this.particles[i];
+      if (pt.active) continue;
+      pt.active = true;
+      pt.age = 0;
+      pt.duration = 0.32 + Math.random() * 0.28;
+      pt.mesh.position.copy(pos);
+      (pt.mesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex).multiplyScalar(brightness);
+      pt.vel.set(
+        (Math.random() - 0.5) * 14,
+        2 + Math.random() * 8,
+        (Math.random() - 0.5) * 14
+      );
+      pt.mesh.scale.setScalar(0.55 + Math.random() * 0.75);
+      pt.mesh.visible = true;
+      spawned++;
+    }
+  }
+
+  /**
+   * Tactical bullet impact FX:
+   * - Dust puff on asphalt / concrete ground (tan/grey, low glow)
+   * - Hot orange sparks on metal walls, containers, wrecks, and drones
+   */
+  private spawnImpactBurst(pos: THREE.Vector3, kind: 'dust' | 'spark') {
+    const count = kind === 'dust' ? 6 : 7;
+    let spawned = 0;
+    for (let i = 0; i < MAX_PARTICLES && spawned < count; i++) {
+      const pt = this.particles[i];
+      if (pt.active) continue;
+      pt.active = true;
+      pt.age = 0;
+      pt.duration = kind === 'dust' ? 0.38 + Math.random() * 0.25 : 0.2 + Math.random() * 0.16;
+      pt.mesh.position.copy(pos);
+      const mat = pt.mesh.material as THREE.MeshBasicMaterial;
+      if (kind === 'dust') {
+        mat.color.setHex(0xbab09d);
+        pt.vel.set(
+          (Math.random() - 0.5) * 4.5,
+          1.4 + Math.random() * 3.8,
+          (Math.random() - 0.5) * 4.5
+        );
+        pt.mesh.scale.setScalar(0.75 + Math.random() * 0.9);
+      } else {
+        mat.color.setHex(spawned % 2 === 0 ? 0xf97316 : 0xfde047).multiplyScalar(2.6);
+        pt.vel.set(
+          (Math.random() - 0.5) * 12,
+          1.8 + Math.random() * 7.0,
+          (Math.random() - 0.5) * 12
+        );
+        pt.mesh.scale.setScalar(0.28 + Math.random() * 0.35);
+      }
+      pt.mesh.visible = true;
+      spawned++;
+    }
+  }
+
+  private spawnPickupAt(pos: THREE.Vector3, kind: 'hp' | 'shield') {
+    for (let i = 8; i < MAX_PICKUPS; i++) {
+      const orb = this.pickups[i];
+      if (orb.active) continue;
+      orb.active = true;
+      orb.kind = kind;
+      orb.pos.set(pos.x, 1.15, pos.z);
+      orb.mesh.position.copy(orb.pos);
+      orb.mesh.visible = true;
+      return;
+    }
+  }
+
+  private damageDrone(drone: EnemyDrone, amount: number, hitPos: THREE.Vector3, color: string) {
+    if (!drone.active) return;
+    const finalAmt = this.specialActive && this.specialId === 'rage_mode' ? amount * 2.0 : amount;
+    drone.hp -= finalAmt;
+    drone.phase = 'aggro';
+    drone.eyeMat.color.setRGB(3.6, 0.25, 0.3);
+
+    const killed = drone.hp <= 0;
+    this.hitmarkerTimer = 0.16;
+    this.hitmarkerKill = killed;
+    this.audio.playHitmarker(killed);
+
+    this.damagePops.push({
+      id: this.nextPopId++,
+      amount: Math.round(finalAmt),
+      worldPos: hitPos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.6, 0.6, 0)),
+      color: killed ? '#fde047' : color,
+      isKill: killed,
+      age: 0,
+      duration: killed ? 0.95 : 0.72,
+    });
+    if (this.damagePops.length > 10) this.damagePops.shift();
+
+    if (killed) {
+      this.streak++;
+      this.cash += 150;
+      this.saveProgress();
+      this.addHeat(62);
+      this.specialEnergy = Math.min(100, this.specialEnergy + 12);
+      this.audio.playCashChime();
+      if (this.missionKind === 'hunt') {
+        this.missionProgress++;
+        if (this.missionProgress >= this.missionTarget) this.completeMission();
+      }
+      this.spawnBurst(drone.pos, 0xf97316, 12);
+      this.spawnRing(drone.pos, 0xf59e0b, 6.5, 0.42);
+      this.audio.playExplosion(0.95);
+      this.spawnPickupAt(drone.pos, Math.random() < 0.5 ? 'hp' : 'shield');
+      drone.active = false;
+      drone.group.visible = false;
+      drone.stunTimer = -4.5;
+    } else {
+      this.spawnBurst(hitPos, 0x22d3ee, 4);
+    }
+  }
+
+  private damageRobot(robot: EnemyRobot, amount: number, hitPos: THREE.Vector3, color: string) {
+    if (!robot.active) return;
+    const finalAmt = this.specialActive && this.specialId === 'rage_mode' ? amount * 2.0 : amount;
+    robot.hp -= finalAmt;
+    robot.phase = 'aggro';
+    robot.visorMat.color.setRGB(3.6, 0.35, 0.15);
+
+    const killed = robot.hp <= 0;
+    this.hitmarkerTimer = 0.16;
+    this.hitmarkerKill = killed;
+    this.audio.playHitmarker(killed);
+
+    this.damagePops.push({
+      id: this.nextPopId++,
+      amount: Math.round(finalAmt),
+      worldPos: hitPos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.6, 0.8, 0)),
+      color: killed ? '#fde047' : color,
+      isKill: killed,
+      age: 0,
+      duration: killed ? 0.95 : 0.72,
+    });
+    if (this.damagePops.length > 10) this.damagePops.shift();
+
+    if (killed) {
+      this.streak++;
+      this.cash += 280;
+      this.saveProgress();
+      this.addHeat(90);
+      this.specialEnergy = Math.min(100, this.specialEnergy + 18);
+      this.audio.playCashChime();
+      if (this.missionKind === 'hunt') {
+        this.missionProgress++;
+        if (this.missionProgress >= this.missionTarget) this.completeMission();
+      }
+      _tmpVec2.set(robot.pos.x, robot.pos.y + 1.4, robot.pos.z);
+      this.spawnBurst(_tmpVec2, 0xf97316, 14);
+      this.spawnRing(_tmpVec2, 0xf59e0b, 7.2, 0.46);
+      this.audio.playExplosion(1.05);
+      this.spawnPickupAt(robot.pos, Math.random() < 0.5 ? 'hp' : 'shield');
+      robot.active = false;
+      robot.group.visible = false;
+      robot.stunTimer = -6.0;
+    } else {
+      this.spawnBurst(hitPos, 0xfbbf24, 5);
+    }
+  }
+
+  private applySplashDamage(center: THREE.Vector3, radius: number, maxDmg: number, colorHex: number, colorStr: string) {
+    this.spawnRing(center, colorHex, radius, 0.42);
+    this.spawnBurst(center, colorHex, 10);
+    this.audio.playExplosion(1.1);
+    this.shakeIntensity = Math.max(this.shakeIntensity, 0.22);
+
+    for (let i = 0; i < this.droneCap; i++) {
+      const d = this.drones[i];
+      if (!d.active) continue;
+      const dist = d.pos.distanceTo(center);
+      if (dist <= radius) {
+        const dmg = maxDmg * (1.0 - (dist / radius) * 0.55);
+        this.damageDrone(d, dmg, d.pos, colorStr);
+      }
+    }
+    for (let i = 0; i < this.robotCap; i++) {
+      const r = this.robots[i];
+      if (!r.active) continue;
+      _tmpVec2.set(r.pos.x, r.pos.y + 1.35, r.pos.z);
+      const dist = _tmpVec2.distanceTo(center);
+      if (dist <= radius) {
+        const dmg = maxDmg * (1.0 - (dist / radius) * 0.55);
+        this.damageRobot(r, dmg, _tmpVec2, colorStr);
+      }
+    }
+  }
+
+  private applyPlayerDamage(amount: number) {
+    if (this.isDead) return;
+    this.timeSinceHit = 0;
+    this.damageFlash = Math.min(1, this.damageFlash + 0.65);
+    this.shakeIntensity = Math.max(this.shakeIntensity, 0.2);
+    this.audio.playPlayerHit();
+
+    // Rage Mode halves incoming damage!
+    let rem = this.specialActive && this.specialId === 'rage_mode' ? amount * 0.5 : amount;
+    if (this.shield > 0) {
+      const absorbed = Math.min(this.shield, rem);
+      this.shield -= absorbed;
+      rem -= absorbed;
+    }
+    if (rem > 0) {
+      this.hp = Math.max(0, this.hp - rem);
+      if (this.hp <= 0) {
+        this.isDead = true;
+        this.streak = 0;
+        this.specialActive = false;
+        this.lastHospitalFee = Math.min(this.cash, 150);
+        this.cash -= this.lastHospitalFee;
+        this.saveProgress();
+        this.audio.updateVehicleEngine(null, 0, false);
+      }
+    }
+  }
+
+  public firePrimary() {
+    if (this.isDead) return;
+    if (this.activeVehicle) {
+      this.fireVehiclePrimary(this.activeVehicle);
+      return;
+    }
+    if (this.weaponCooldown > 0) return;
+
+    const w = WEAPONS[this.activeWeapon];
+    this.weaponCooldown = w.fireRate;
+    this.recoilKick = this.activeWeapon === 2 ? 0.16 : this.activeWeapon === 1 ? 0.14 : 0.065;
+    this.muzzleTimer = 0.06;
+    this.muzzleLight.visible = true;
+    this.muzzleLight.position.set(0, 0.03, -0.62);
+    (this.muzzleLight.material as THREE.MeshBasicMaterial).color.setHex(w.colorHex).multiplyScalar(3.2);
+    this.audio.playWeaponFire(this.activeWeapon);
+
+    this.camera.getWorldDirection(_tmpDir);
+    const origin = this.camera.position.clone().addScaledVector(_tmpDir, 0.85);
+
+    if (this.activeWeapon === 0) {
+      // Pulse Rifle
+      this.spawnProjectile(origin, _tmpDir, 108, w.colorHex, w.damage, true, 0, 0.72);
+    } else if (this.activeWeapon === 1) {
+      // Scatter Blaster (6 orange pellets)
+      for (let i = 0; i < 6; i++) {
+        _tmpVec.copy(_tmpDir);
+        _tmpVec.x += (Math.random() - 0.5) * 0.12;
+        _tmpVec.y += (Math.random() - 0.5) * 0.1;
+        _tmpVec.z += (Math.random() - 0.5) * 0.12;
+        this.spawnProjectile(origin, _tmpVec, 82, w.colorHex, w.damage, true, 0, 0.6);
+      }
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.09);
+    } else if (this.activeWeapon === 2) {
+      // Railgun Sniper (instant hitscan laser beam w/ wall & ground impact FX)
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.12);
+      const maxRange = 160;
+      let hitEnd = origin.clone().addScaledVector(_tmpDir, maxRange);
+      let closestDrone: EnemyDrone | null = null;
+      let closestRobot: EnemyRobot | null = null;
+      let bestDist = maxRange;
+      let hitWallKind: 'dust' | 'spark' | null = null;
+
+      // March ray against ground & tactical cover/lower walls
+      for (let dist = 2.0; dist < maxRange; dist += 2.0) {
+        _tmpVec.copy(origin).addScaledVector(_tmpDir, dist);
+        if (_tmpVec.y <= 0.15) {
+          bestDist = dist;
+          hitEnd.copy(_tmpVec);
+          hitWallKind = 'dust';
+          break;
+        }
+        if (_tmpVec.y < 2.6 && this.city.resolveCollision(_tmpVec2.copy(_tmpVec), 0.18)) {
+          bestDist = dist;
+          hitEnd.copy(_tmpVec);
+          hitWallKind = 'spark';
+          break;
+        }
+      }
+
+      for (let i = 0; i < this.droneCap; i++) {
+        const d = this.drones[i];
+        if (!d.active) continue;
+        _tmpVec.copy(d.pos).sub(this.camera.position);
+        const along = _tmpVec.dot(_tmpDir);
+        if (along > 0 && along < bestDist) {
+          const perpSq = _tmpVec.lengthSq() - along * along;
+          if (perpSq < 2.2 * 2.2) {
+            bestDist = along;
+            closestDrone = d;
+            closestRobot = null;
+            hitEnd = this.camera.position.clone().addScaledVector(_tmpDir, along);
+            hitWallKind = null;
+          }
+        }
+      }
+      for (let i = 0; i < this.robotCap; i++) {
+        const r = this.robots[i];
+        if (!r.active) continue;
+        _tmpVec.set(r.pos.x, r.pos.y + 1.45, r.pos.z).sub(this.camera.position);
+        const along = _tmpVec.dot(_tmpDir);
+        if (along > 0 && along < bestDist) {
+          const perpSq = _tmpVec.lengthSq() - along * along;
+          if (perpSq < 1.9 * 1.9) {
+            bestDist = along;
+            closestRobot = r;
+            closestDrone = null;
+            hitEnd = this.camera.position.clone().addScaledVector(_tmpDir, along);
+            hitWallKind = null;
+          }
+        }
+      }
+      this.spawnBeam(origin, hitEnd, w.colorHex);
+      if (closestDrone) {
+        this.damageDrone(closestDrone, w.damage, hitEnd, w.color);
+      } else if (closestRobot) {
+        this.damageRobot(closestRobot, w.damage, hitEnd, w.color);
+      } else if (hitWallKind) {
+        this.spawnImpactBurst(hitEnd, hitWallKind);
+      }
+    } else {
+      // Plasma Launcher (green explosive splash orb)
+      this.spawnProjectile(origin, _tmpDir, 44, w.colorHex, w.damage, true, 9.5, 1.35);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.11);
+    }
+  }
+
+  public fireSecondary() {
+    if (this.isDead || !this.activeVehicle) return;
+    const v = this.activeVehicle;
+    if (v.secondaryTimer > 0) return;
+    v.secondaryTimer = v.spec.secondaryCooldown;
+
+    if (v.id === 'interceptor' || v.id === 'striker' || v.id === 'buggy') {
+      // EMP / Shockwave Burst: stuns & damages drones and ground robots within 26m
+      this.audio.playEmpBurst();
+      const ringCol = v.id === 'buggy' ? 0x4ade80 : v.id === 'striker' ? 0x93c5fd : 0x22d3ee;
+      const ringHex = '#' + ringCol.toString(16).padStart(6, '0');
+      this.spawnRing(v.pos, ringCol, 24, 0.55);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.24);
+      for (let i = 0; i < this.droneCap; i++) {
+        const d = this.drones[i];
+        if (!d.active) continue;
+        if (d.pos.distanceTo(v.pos) < 26) {
+          d.stunTimer = 3.2;
+          this.damageDrone(d, 58, d.pos, ringHex);
+        }
+      }
+      for (let i = 0; i < this.robotCap; i++) {
+        const r = this.robots[i];
+        if (!r.active) continue;
+        if (r.pos.distanceTo(v.pos) < 26) {
+          r.stunTimer = 3.2;
+          _tmpVec2.set(r.pos.x, r.pos.y + 1.4, r.pos.z);
+          this.damageRobot(r, 64, _tmpVec2, ringHex);
+        }
+      }
+    } else if (v.id === 'tank') {
+      // Homing Micro-Missiles salvo fired from live turret aim direction!
+      this.audio.playWeaponFire(3);
+      const activeIndices: { idx: number; distSq: number }[] = [];
+      for (let i = 0; i < this.droneCap; i++) {
+        if (this.drones[i].active) {
+          activeIndices.push({ idx: i, distSq: this.drones[i].pos.distanceToSquared(v.pos) });
+        }
+      }
+      for (let i = 0; i < this.robotCap; i++) {
+        if (this.robots[i].active) {
+          activeIndices.push({ idx: MAX_DRONES + i, distSq: this.robots[i].pos.distanceToSquared(v.pos) });
+        }
+      }
+      activeIndices.sort((a, b) => a.distSq - b.distSq);
+      this.camera.getWorldDirection(_camFwd);
+      const turretAnchor = v.muzzleAnchors[0];
+      turretAnchor.getWorldPosition(_muzzleWorld);
+      for (let m = 0; m < 3; m++) {
+        const targetIdx = activeIndices.length > 0 ? activeIndices[m % activeIndices.length].idx : -1;
+        const spawnP = _muzzleWorld.clone().add(new THREE.Vector3((m - 1) * 0.45, 0.35, 0));
+        this.spawnProjectile(spawnP, _camFwd, 44, 0xf59e0b, 68, true, 6.5, 1.0, targetIdx);
+      }
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.18);
+    } else {
+      // Bike / Sedan Turbo Dash
+      v.dashTimer = 0.55;
+      v.speed = v.spec.boostSpeed * 1.32;
+      this.audio.playEmpBurst();
+      this.spawnRing(v.pos, v.id === 'sedan' ? 0xfacc15 : 0xe879f9, 7.5, 0.35);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.18);
+    }
+  }
+
+  private fireVehiclePrimary(v: PilotableVehicle) {
+    if (v.primaryTimer > 0) return;
+    v.primaryTimer = v.spec.primaryCooldown;
+
+    // Launch directly from rotating turret barrels toward exact 3D crosshair _aimPoint (including straight up!)
+    this.camera.getWorldDirection(_camFwd);
+    _aimPoint.copy(this.camera.position).addScaledVector(_camFwd, 120);
+    let bestAlong = 140;
+    for (let i = 0; i < this.droneCap; i++) {
+      const d = this.drones[i];
+      if (!d.active) continue;
+      _tmpVec.copy(d.pos).sub(this.camera.position);
+      const along = _tmpVec.dot(_camFwd);
+      if (along > 2 && along < bestAlong) {
+        const perpSq = _tmpVec.lengthSq() - along * along;
+        if (perpSq < 2.6 * 2.6) {
+          bestAlong = along;
+          _aimPoint.copy(d.pos);
+        }
+      }
+    }
+    for (let i = 0; i < this.robotCap; i++) {
+      const r = this.robots[i];
+      if (!r.active) continue;
+      _tmpVec.set(r.pos.x, r.pos.y + 1.45, r.pos.z).sub(this.camera.position);
+      const along = _tmpVec.dot(_camFwd);
+      if (along > 2 && along < bestAlong) {
+        const perpSq = _tmpVec.lengthSq() - along * along;
+        if (perpSq < 2.5 * 2.5) {
+          bestAlong = along;
+          _aimPoint.set(r.pos.x, r.pos.y + 1.45, r.pos.z);
+        }
+      }
+    }
+
+    if (v.id === 'tank') {
+      this.audio.playWeaponFire(3);
+      v.muzzleAnchors[0].getWorldPosition(_muzzleWorld);
+      _tmpDir.copy(_aimPoint).sub(_muzzleWorld).normalize();
+      this.spawnProjectile(_muzzleWorld.clone(), _tmpDir, 64, 0xf97316, 105, true, 12, 1.55);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.2);
+    } else if (v.id === 'buggy') {
+      this.audio.playWeaponFire(1);
+      v.muzzleAnchors[0].getWorldPosition(_muzzleWorld);
+      _tmpDir.copy(_aimPoint).sub(_muzzleWorld).normalize();
+      this.spawnProjectile(_muzzleWorld.clone(), _tmpDir, 118, 0x4ade80, 34, true, 0, 0.8);
+    } else {
+      const hex =
+        v.id === 'bike'
+          ? 0xe879f9
+          : v.id === 'sedan'
+            ? 0xfacc15
+            : v.id === 'striker'
+              ? 0x93c5fd
+              : 0x22d3ee;
+      const dmg = v.id === 'striker' ? 38 : v.id === 'interceptor' ? 28 : 24;
+      this.audio.playWeaponFire(0);
+      for (const anchor of v.muzzleAnchors) {
+        anchor.getWorldPosition(_muzzleWorld);
+        _tmpDir.copy(_aimPoint).sub(_muzzleWorld).normalize();
+        this.spawnProjectile(_muzzleWorld.clone(), _tmpDir, 126, hex, dmg, true, 0, 0.72);
+      }
+    }
+  }
+
+  public update(
+    delta: number,
+    elapsed: number,
+    playerWalkPos: THREE.Vector3,
+    moveForward: number,
+    moveStrafe: number,
+    isBoosting: boolean,
+    isBraking: boolean,
+    isFiringPrimary: boolean,
+    isPhotoMode: boolean,
+    vehicleAimYaw = 0,
+    vehicleAimPitch = 0.08,
+    moveVertical = 0,
+    combatLocked = false,
+    spawnProtectionLeft = 0
+  ) {
+    this.lastSpawnProtectionLeft = Math.max(0, spawnProtectionLeft);
+    this.weaponCooldown = Math.max(0, this.weaponCooldown - delta);
+    this.hitmarkerTimer = Math.max(0, this.hitmarkerTimer - delta);
+    this.damageFlash = combatLocked ? 0 : Math.max(0, this.damageFlash - delta * 2.4);
+    this.shakeIntensity = Math.max(0, this.shakeIntensity - delta * 1.4);
+    this.timeSinceHit += delta;
+
+    const diff = DIFFICULTY_CONFIGS[this.difficulty];
+    // Toast timer & Stunt slow-mo timer (real-time)
+    if (this.toastTimer > 0) {
+      this.toastTimer = Math.max(0, this.toastTimer - delta);
+      if (this.toastTimer <= 0) this.toastText = null;
+    }
+    if (this.stuntSlowTimer > 0) {
+      this.stuntSlowTimer = Math.max(0, this.stuntSlowTimer - delta);
+    }
+
+    // Special Ability drain & recharge
+    const specCfg = SPECIAL_ABILITY_CONFIGS[this.specialId];
+    if (this.specialActive && !combatLocked && !this.isDead) {
+      this.specialEnergy = Math.max(0, this.specialEnergy - specCfg.drainRate * delta);
+      if (this.specialEnergy <= 0) {
+        this.specialActive = false;
+      }
+    } else if (!this.isDead) {
+      this.specialEnergy = Math.min(100, this.specialEnergy + specCfg.regenRate * delta);
+    }
+
+    // Auto-regenerate shield after 4s without damage (rate scaled by Easy/Normal/Hard)
+    if (!this.isDead && this.timeSinceHit > 4.0 && this.shield < this.maxShield) {
+      this.shield = Math.min(this.maxShield, this.shield + diff.shieldRegenRate * delta);
+    }
+
+    // Continuous firing while holding left-click / touch Fire button (disabled when game locked/paused)
+    if (isFiringPrimary && !isPhotoMode && !combatLocked && !this.isDead) {
+      this.firePrimary();
+    }
+
+    // Update Weapon Viewmodel ADS blend, sway & recoil
+    if (!isPhotoMode && !this.activeVehicle) {
+      const targetAds = this.isAds && !this.isDead ? 1 : 0;
+      this.adsBlend = THREE.MathUtils.damp(this.adsBlend, targetAds, 14, delta);
+
+      const moveAmt = Math.hypot(moveForward, moveStrafe);
+      const swayScale = 1 - this.adsBlend * 0.88;
+      this.swayTime += delta * (moveAmt > 0.05 ? 7.5 : 1.8);
+      this.recoilKick = THREE.MathUtils.damp(this.recoilKick, 0, 14, delta);
+
+      const baseX = THREE.MathUtils.lerp(0.28, 0.0, this.adsBlend);
+      const baseY = THREE.MathUtils.lerp(-0.24, -0.145, this.adsBlend);
+      const baseZ = THREE.MathUtils.lerp(-0.48, -0.35, this.adsBlend);
+
+      this.weaponMount.position.set(
+        baseX + Math.sin(this.swayTime * 0.5) * (moveAmt > 0.05 ? 0.015 : 0.003) * swayScale,
+        baseY + Math.abs(Math.cos(this.swayTime)) * (moveAmt > 0.05 ? -0.014 : -0.003) * swayScale,
+        baseZ + this.recoilKick * THREE.MathUtils.lerp(1.0, 0.45, this.adsBlend)
+      );
+      this.weaponMount.rotation.x = this.recoilKick * THREE.MathUtils.lerp(0.65, 0.25, this.adsBlend);
+      // Hide physical 3D weapon when fully zoomed inside 4x Railgun Sniper scope overlay
+      this.weaponMount.visible = !(this.adsBlend > 0.65 && this.activeWeapon === 2);
+
+      if (this.muzzleTimer > 0) {
+        this.muzzleTimer -= delta;
+        if (this.muzzleTimer <= 0) this.muzzleLight.visible = false;
+      }
+    }
+
+    // Update Pilotable Vehicles & Driving Physics (dynamic city-wide recycling & cruising traffic!)
+    let focusPos = playerWalkPos;
+    this.nearbyVehicle = null;
+    let nearestDist = 5.6;
+
+    for (const v of this.vehicles) {
+      v.primaryTimer = Math.max(0, v.primaryTimer - delta);
+      v.secondaryTimer = Math.max(0, v.secondaryTimer - delta);
+
+      if (v === this.activeVehicle && !isPhotoMode && !this.isDead) {
+        v.dashTimer = Math.max(0, v.dashTimer - delta);
+        const turnInput = -moveStrafe;
+        const focusTurnBoost = this.specialActive && this.specialId === 'driving_focus' ? 1.55 : 1.0;
+        v.yaw += turnInput * v.spec.turnRate * focusTurnBoost * delta;
+        const targetSpeed =
+          v.dashTimer > 0
+            ? v.spec.boostSpeed * 1.32
+            : moveForward * (isBoosting ? v.spec.boostSpeed : v.spec.maxSpeed);
+
+        v.speed = THREE.MathUtils.damp(
+          v.speed,
+          targetSpeed,
+          moveForward !== 0 ? v.spec.accel * 0.14 : 2.8,
+          delta
+        );
+
+        // Full 3D Aerial Flight & Hover Physics (ascend up to 145m, land smoothly on helipads & skyways!)
+        const targetVelY = moveVertical * v.spec.ascendSpeed * (isBoosting ? 1.25 : 1.0);
+        v.velY = THREE.MathUtils.damp(v.velY, targetVelY, 5.5, delta);
+
+        v.velX = -Math.sin(v.yaw) * v.speed;
+        v.velZ = -Math.cos(v.yaw) * v.speed;
+        v.pos.x += v.velX * delta;
+        v.pos.z += v.velZ * delta;
+        v.pos.y += v.velY * delta;
+
+        const floorY = this.city.getSurfaceHeight(v.pos.x, v.pos.z, v.pos.y, 1.35);
+        const minFlightY = floorY + v.spec.hoverY;
+        if (v.pos.y < minFlightY) {
+          if (this.vehicleAirTime > 1.35 && this.stuntLaunchSpeed > 28) {
+            this.stuntsCompleted++;
+            this.cash += 750;
+            this.saveProgress();
+            this.stuntSlowTimer = 1.25;
+            this.audio.playCashChime();
+            this.showToast('STUNT JUMP COMPLETED +$750', '#4ade80', 3.4);
+          }
+          this.vehicleAirTime = 0;
+          v.pos.y = minFlightY;
+          if (v.velY < 0) v.velY = 0;
+        } else {
+          if (v.pos.y > minFlightY + 2.8) {
+            if (this.vehicleAirTime === 0) this.stuntLaunchSpeed = Math.abs(v.speed);
+            this.vehicleAirTime += delta;
+          }
+          if (v.pos.y > 145) {
+            v.pos.y = 145;
+            if (v.velY > 0) v.velY = 0;
+          }
+        }
+
+        // True 3D AABB collision against skyscrapers, skyway decks & arch tunnels
+        const collided = this.city.resolveCollision(v.pos, v.spec.radius, 1.9);
+        if (collided) {
+          v.speed *= 0.35;
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.14);
+        }
+
+        // Dynamic banking roll, pitch & VTOL ducted fan vector tilting
+        const targetBank = turnInput * Math.min(1, Math.abs(v.speed) / 28) * (v.id === 'bike' ? 0.56 : 0.24);
+        v.bank = THREE.MathUtils.damp(v.bank, targetBank, 8, delta);
+        const targetPitch =
+          -THREE.MathUtils.clamp(moveForward, -1, 1) * 0.08 +
+          THREE.MathUtils.clamp(v.velY / v.spec.ascendSpeed, -1, 1) * 0.14;
+        v.pitch = THREE.MathUtils.damp(v.pitch, targetPitch, 7, delta);
+
+        const targetFanTilt = THREE.MathUtils.clamp(-v.speed / v.spec.maxSpeed, -1, 1) * 0.68;
+        for (const fanPivot of v.vtolFans) {
+          fanPivot.rotation.x = THREE.MathUtils.damp(fanPivot.rotation.x, targetFanTilt, 8, delta);
+        }
+        // Realistic rolling wheel spin & front steering angle on wheeled vehicles (Sedan & Buggy)
+        if (v.wheels.length > 0) {
+          const steerTarget = turnInput * 0.42;
+          for (const wh of v.wheels) {
+            wh.spinMesh.rotation.x -= (v.speed / wh.radius) * delta;
+            if (wh.isFront) {
+              wh.steerPivot.rotation.y = THREE.MathUtils.damp(wh.steerPivot.rotation.y, steerTarget, 10, delta);
+            }
+          }
+        }
+
+        // Sync player walk position & FREE-LOOK 360° ORBIT CHASE CAMERA (-85°..+85° pitch!)
+        playerWalkPos.set(v.pos.x, v.pos.y + 0.9, v.pos.z);
+        focusPos = v.pos;
+
+        const cosP = Math.cos(vehicleAimPitch);
+        _camFwd.set(
+          -Math.sin(vehicleAimYaw) * cosP,
+          Math.sin(vehicleAimPitch),
+          -Math.cos(vehicleAimYaw) * cosP
+        ).normalize();
+
+        _camPivot.set(v.pos.x, v.pos.y + v.spec.camHeight, v.pos.z);
+        _tmpVec.copy(_camPivot).addScaledVector(_camFwd, -v.spec.camDist);
+        _tmpVec.y = Math.max(0.75, _tmpVec.y);
+        this.camera.position.lerp(_tmpVec, 1 - Math.exp(-delta * 16));
+        _tmpVec2.copy(_camPivot).addScaledVector(_camFwd, 36);
+        this.camera.lookAt(_tmpVec2);
+
+        // Rotate vehicle turret independently in Yaw & Pitch (-85°..+85°) to track 3D crosshair aim!
+        _aimPoint.copy(this.camera.position).addScaledVector(_camFwd, 120);
+        v.turretYawGroup.getWorldPosition(_turretWorldPos);
+        const adx = _aimPoint.x - _turretWorldPos.x;
+        const ady = _aimPoint.y - _turretWorldPos.y;
+        const adz = _aimPoint.z - _turretWorldPos.z;
+        const desiredWorldYaw = Math.atan2(-adx, -adz);
+        let relYaw = desiredWorldYaw - v.yaw;
+        while (relYaw > Math.PI) relYaw -= Math.PI * 2;
+        while (relYaw < -Math.PI) relYaw += Math.PI * 2;
+        const desiredPitch = THREE.MathUtils.clamp(
+          Math.atan2(ady, Math.max(0.01, Math.hypot(adx, adz))),
+          THREE.MathUtils.degToRad(-85),
+          THREE.MathUtils.degToRad(85)
+        );
+        v.turretYawGroup.rotation.y = THREE.MathUtils.damp(v.turretYawGroup.rotation.y, relYaw, 18, delta);
+        v.turretPitchGroup.rotation.x = THREE.MathUtils.damp(v.turretPitchGroup.rotation.x, desiredPitch, 18, delta);
+
+        if (v.trailMesh) {
+          (v.trailMesh.material as THREE.MeshBasicMaterial).opacity =
+            isBoosting || v.dashTimer > 0 ? 0.65 : Math.abs(v.speed) > 4 ? 0.28 : 0.1;
+        }
+
+        // Ignore brake warning while flying; map audio class for all 6 vehicle classes
+        const speedNorm = Math.min(1.3, Math.hypot(v.speed, v.velY) / v.spec.maxSpeed);
+        const audioCls: VehicleAudioClass =
+          v.id === 'sedan'
+            ? 'interceptor'
+            : v.id === 'buggy'
+              ? 'tank'
+              : v.id === 'striker'
+                ? 'bike'
+                : v.id;
+        this.audio.updateVehicleEngine(
+          audioCls,
+          isBraking ? speedNorm * 0.6 : speedNorm,
+          isBoosting || v.dashTimer > 0
+        );
+      } else {
+        const d = v.pos.distanceTo(playerWalkPos);
+        if (d < nearestDist && !this.activeVehicle) {
+          nearestDist = d;
+          this.nearbyVehicle = v;
+        }
+        // Recycle distant unoccupied vehicles ahead onto city corridors so you can steal one anywhere!
+        if (d > 195 && !this.activeVehicle) {
+          this.relocateVehicleAhead(v, focusPos);
+        } else if (v.cruiseSpeed > 0 && d > 8.0 && !combatLocked) {
+          // Gentle autonomous avenue cruising; halts automatically when player walks near to steal!
+          v.pos.x += -Math.sin(v.yaw) * v.cruiseSpeed * delta;
+          v.pos.z += -Math.cos(v.yaw) * v.cruiseSpeed * delta;
+          const hitWall = this.city.resolveCollision(v.pos, v.spec.radius, 1.9);
+          if (hitWall) v.yaw += Math.PI;
+          const surfY = this.city.getSurfaceHeight(v.pos.x, v.pos.z, v.pos.y, 1.0);
+          v.pos.y = Math.max(v.pos.y, surfY + v.spec.hoverY);
+        }
+        v.bank = THREE.MathUtils.damp(v.bank, 0, 5, delta);
+        v.pitch = THREE.MathUtils.damp(v.pitch, 0, 5, delta);
+        for (const fanPivot of v.vtolFans) {
+          fanPivot.rotation.x = THREE.MathUtils.damp(fanPivot.rotation.x, 0, 5, delta);
+        }
+        if (v.wheels.length > 0) {
+          const cruiseSpin = v.cruiseSpeed > 0 && d > 8.0 && !combatLocked ? v.cruiseSpeed : 0;
+          for (const wh of v.wheels) {
+            if (cruiseSpin > 0) wh.spinMesh.rotation.x -= (cruiseSpin / wh.radius) * delta;
+            if (wh.isFront) wh.steerPivot.rotation.y = THREE.MathUtils.damp(wh.steerPivot.rotation.y, 0, 6, delta);
+          }
+        }
+      }
+
+      // Gentle hover breathing bob while idle
+      const hoverBob = v === this.activeVehicle || v.id === 'buggy' ? 0 : Math.sin(elapsed * 2.2 + v.yaw) * 0.12;
+      v.group.position.set(v.pos.x, v.pos.y + hoverBob, v.pos.z);
+      v.group.rotation.set(v.pitch, v.yaw, v.bank, 'YXZ');
+    }
+
+    // Apply subtle screen shake offset
+    if (this.shakeIntensity > 0.005 && !isPhotoMode) {
+      this.camera.position.x += (Math.random() - 0.5) * this.shakeIntensity;
+      this.camera.position.y += (Math.random() - 0.5) * this.shakeIntensity;
+    }
+
+    // Update AI Security Drones (Patrol -> Aggro/Chase -> Shoot)
+    for (let i = 0; i < this.droneCap; i++) {
+      const d = this.drones[i];
+      if (!d.active) {
+        if (d.stunTimer < 0) {
+          d.stunTimer += delta;
+          if (d.stunTimer >= 0) this.respawnDrone(d, focusPos, i);
+        }
+        continue;
+      }
+
+      const distToPlayer = d.pos.distanceTo(focusPos);
+      // Recycle extremely distant drones seamlessly
+      if (distToPlayer > 175) {
+        this.respawnDrone(d, focusPos, i);
+        continue;
+      }
+
+      if (d.stunTimer > 0) {
+        d.stunTimer -= delta;
+        d.group.rotation.z = Math.sin(elapsed * 32) * 0.25;
+        continue;
+      }
+      d.group.rotation.z = 0;
+
+      if (combatLocked || spawnProtectionLeft > 0) {
+        // Strict Game State Lock / Spawn Safety: Drones strictly stay passive patrol only (never aggro, never shoot!)
+        d.phase = 'patrol';
+        d.eyeMat.color.setRGB(0.25, 2.2, 3.6);
+      } else if (distToPlayer < diff.aggroRange && !this.isDead) {
+        d.phase = 'aggro';
+        d.eyeMat.color.setRGB(3.6, 0.24, 0.28);
+      } else if (distToPlayer > diff.aggroRange + 22) {
+        d.phase = 'patrol';
+        d.eyeMat.color.setRGB(0.25, 2.2, 3.6);
+      }
+
+      if (d.phase === 'patrol') {
+        d.patrolAngle += delta * 0.55;
+        d.pos.x = THREE.MathUtils.damp(d.pos.x, d.homeX + Math.cos(d.patrolAngle) * 11, 2.2, delta);
+        d.pos.z = THREE.MathUtils.damp(d.pos.z, d.homeZ + Math.sin(d.patrolAngle) * 11, 2.2, delta);
+        d.group.rotation.y = -d.patrolAngle;
+      } else {
+        // Chase smoothly to ~18m standoff distance and shoot red plasma orbs
+        _tmpVec.copy(focusPos).sub(d.pos);
+        _tmpVec.y = 0;
+        const hDist = _tmpVec.length();
+        if (hDist > 18) {
+          _tmpVec.normalize();
+          d.pos.x += _tmpVec.x * 11.5 * delta;
+          d.pos.z += _tmpVec.z * 11.5 * delta;
+        }
+        d.group.lookAt(focusPos.x, focusPos.y, focusPos.z);
+
+        d.fireCooldown -= delta;
+        if (
+          d.fireCooldown <= 0 &&
+          !combatLocked &&
+          spawnProtectionLeft <= 0 &&
+          !this.isDead &&
+          distToPlayer < diff.aggroRange + 12
+        ) {
+          d.fireCooldown = (1.65 + Math.random() * 0.7) * diff.fireIntervalMult;
+          _tmpDir.copy(focusPos).sub(d.pos).normalize();
+          this.spawnProjectile(
+            d.pos.clone(),
+            _tmpDir,
+            38,
+            0xef4444,
+            Math.round(12 * diff.enemyDmgMult),
+            false,
+            0,
+            0.9
+          );
+        }
+      }
+
+      // Spin quad-rotor propellers briskly
+      d.rotorGroup.rotation.y += delta * 26.0;
+      d.group.position.set(d.pos.x, d.pos.y + Math.sin(elapsed * 2.8 + d.bobPhase) * 0.35, d.pos.z);
+    }
+
+    // Update Articulated Patrolling Bipedal Ground Robots
+    for (let i = 0; i < this.robotCap; i++) {
+      const r = this.robots[i];
+      if (!r.active) {
+        if (r.stunTimer < 0) {
+          r.stunTimer += delta;
+          if (r.stunTimer >= 0) this.respawnRobot(r, focusPos, i);
+        }
+        continue;
+      }
+
+      const distToPlayer = r.pos.distanceTo(focusPos);
+      if (distToPlayer > 175) {
+        this.respawnRobot(r, focusPos, i);
+        continue;
+      }
+
+      if (r.stunTimer > 0) {
+        r.stunTimer -= delta;
+        r.group.rotation.z = Math.sin(elapsed * 26) * 0.14;
+        continue;
+      }
+      r.group.rotation.z = 0;
+
+      if (combatLocked || spawnProtectionLeft > 0) {
+        r.phase = 'patrol';
+        r.visorMat.color.setRGB(0.35, 2.2, 3.4);
+      } else if (distToPlayer < diff.aggroRange && !this.isDead) {
+        r.phase = 'aggro';
+        r.visorMat.color.setRGB(3.6, 0.35, 0.15);
+      } else if (distToPlayer > diff.aggroRange + 22) {
+        r.phase = 'patrol';
+        r.visorMat.color.setRGB(0.35, 2.2, 3.4);
+      }
+
+      let isMoving = false;
+      if (r.phase === 'patrol') {
+        r.patrolAngle += delta * 0.42;
+        const tx = r.homeX + Math.cos(r.patrolAngle) * 10;
+        const tz = r.homeZ + Math.sin(r.patrolAngle) * 10;
+        const dx = tx - r.pos.x;
+        const dz = tz - r.pos.z;
+        const dLen = Math.hypot(dx, dz);
+        if (dLen > 0.4) {
+          isMoving = true;
+          r.pos.x += (dx / dLen) * 3.4 * delta;
+          r.pos.z += (dz / dLen) * 3.4 * delta;
+          r.yaw = Math.atan2(dx, dz);
+        }
+        r.armL.rotation.x = THREE.MathUtils.damp(r.armL.rotation.x, 0, 6, delta);
+        r.armR.rotation.x = THREE.MathUtils.damp(r.armR.rotation.x, 0, 6, delta);
+      } else {
+        _tmpVec.copy(focusPos).sub(r.pos);
+        _tmpVec.y = 0;
+        const hDist = _tmpVec.length();
+        r.yaw = Math.atan2(_tmpVec.x, _tmpVec.z);
+        if (hDist > 16) {
+          isMoving = true;
+          _tmpVec.normalize();
+          r.pos.x += _tmpVec.x * 5.2 * delta;
+          r.pos.z += _tmpVec.z * 5.2 * delta;
+        }
+        const aimPitch = THREE.MathUtils.clamp(
+          -Math.atan2(focusPos.y - (r.pos.y + 1.8), Math.max(0.5, hDist)),
+          -0.9,
+          0.5
+        );
+        r.armL.rotation.x = THREE.MathUtils.damp(r.armL.rotation.x, aimPitch, 10, delta);
+        r.armR.rotation.x = THREE.MathUtils.damp(r.armR.rotation.x, aimPitch, 10, delta);
+
+        r.fireCooldown -= delta;
+        if (
+          r.fireCooldown <= 0 &&
+          !combatLocked &&
+          spawnProtectionLeft <= 0 &&
+          !this.isDead &&
+          distToPlayer < diff.aggroRange + 10
+        ) {
+          r.fireCooldown = (1.85 + Math.random() * 0.7) * diff.fireIntervalMult;
+          _tmpVec2.set(r.pos.x, r.pos.y + 1.82, r.pos.z);
+          _tmpDir.copy(focusPos).sub(_tmpVec2).normalize();
+          this.spawnProjectile(
+            _tmpVec2.clone(),
+            _tmpDir,
+            40,
+            0xf97316,
+            Math.round(16 * diff.enemyDmgMult),
+            false,
+            0,
+            0.96
+          );
+        }
+      }
+
+      this.city.resolveCollision(r.pos, 0.78, 2.3);
+      r.pos.y = this.city.getSurfaceHeight(r.pos.x, r.pos.z, r.pos.y, 1.0);
+
+      // Smooth bipedal stride animation
+      if (isMoving) {
+        r.stridePhase += delta * (r.phase === 'aggro' ? 7.8 : 5.2);
+        const swing = Math.sin(r.stridePhase) * 0.52;
+        r.hipL.rotation.x = swing;
+        r.hipR.rotation.x = -swing;
+      } else {
+        r.hipL.rotation.x = THREE.MathUtils.damp(r.hipL.rotation.x, 0, 8, delta);
+        r.hipR.rotation.x = THREE.MathUtils.damp(r.hipR.rotation.x, 0, 8, delta);
+      }
+
+      r.group.position.copy(r.pos);
+      r.group.rotation.y = r.yaw;
+    }
+
+    // Update Projectiles & Hits
+    for (let i = 0; i < MAX_PROJECTILES; i++) {
+      const p = this.projectiles[i];
+      if (!p.active) continue;
+      p.life -= delta;
+      if (p.life <= 0) {
+        p.active = false;
+        p.mesh.visible = false;
+        continue;
+      }
+
+      // Homing missile steering (supports drones AND ground robots offset by MAX_DRONES)
+      if (p.homingTargetIdx >= 0) {
+        if (p.homingTargetIdx < this.droneCap) {
+          const tgt = this.drones[p.homingTargetIdx];
+          if (tgt.active) {
+            _tmpDir.copy(tgt.pos).sub(p.pos).normalize();
+            const curSpeed = p.vel.length();
+            p.vel.normalize().lerp(_tmpDir, Math.min(1, delta * 7.5)).normalize().multiplyScalar(curSpeed);
+          }
+        } else if (p.homingTargetIdx >= MAX_DRONES && p.homingTargetIdx < MAX_DRONES + this.robotCap) {
+          const rTgt = this.robots[p.homingTargetIdx - MAX_DRONES];
+          if (rTgt.active) {
+            _tmpDir.set(rTgt.pos.x, rTgt.pos.y + 1.45, rTgt.pos.z).sub(p.pos).normalize();
+            const curSpeed = p.vel.length();
+            p.vel.normalize().lerp(_tmpDir, Math.min(1, delta * 7.5)).normalize().multiplyScalar(curSpeed);
+          }
+        }
+      }
+
+      p.pos.addScaledVector(p.vel, delta);
+      p.mesh.position.copy(p.pos);
+
+      if (p.fromPlayer) {
+        let hit = false;
+        for (let dI = 0; dI < this.droneCap; dI++) {
+          const d = this.drones[dI];
+          if (!d.active) continue;
+          if (d.pos.distanceToSquared(p.pos) < (p.splashRadius > 0 ? 2.4 : 1.75) ** 2) {
+            if (p.splashRadius > 0) {
+              this.applySplashDamage(p.pos, p.splashRadius, p.damage, p.colorHex, '#4ade80');
+            } else {
+              this.damageDrone(d, p.damage, p.pos, '#' + p.colorHex.toString(16).padStart(6, '0'));
+            }
+            hit = true;
+            break;
+          }
+        }
+        if (!hit) {
+          for (let rI = 0; rI < this.robotCap; rI++) {
+            const r = this.robots[rI];
+            if (!r.active) continue;
+            _tmpVec2.set(r.pos.x, r.pos.y + 1.4, r.pos.z);
+            if (_tmpVec2.distanceToSquared(p.pos) < (p.splashRadius > 0 ? 2.6 : 1.65) ** 2) {
+              if (p.splashRadius > 0) {
+                this.applySplashDamage(p.pos, p.splashRadius, p.damage, p.colorHex, '#4ade80');
+              } else {
+                this.damageRobot(r, p.damage, p.pos, '#' + p.colorHex.toString(16).padStart(6, '0'));
+              }
+              hit = true;
+              break;
+            }
+          }
+        }
+        if (!hit && p.pos.y <= 0.15) {
+          if (p.splashRadius > 0) {
+            this.applySplashDamage(p.pos, p.splashRadius, p.damage, p.colorHex, '#4ade80');
+          } else {
+            this.spawnImpactBurst(p.pos, 'dust');
+          }
+          hit = true;
+        }
+        if (!hit && p.pos.y < 2.6 && this.city.resolveCollision(_tmpVec.copy(p.pos), 0.25)) {
+          if (p.splashRadius > 0) {
+            this.applySplashDamage(p.pos, p.splashRadius, p.damage, p.colorHex, '#4ade80');
+          } else {
+            this.spawnImpactBurst(p.pos, 'spark');
+          }
+          hit = true;
+        }
+        if (hit) {
+          p.active = false;
+          p.mesh.visible = false;
+        }
+      } else {
+        // Remove all enemy projectiles immediately while game is locked/paused!
+        if (combatLocked) {
+          p.active = false;
+          p.mesh.visible = false;
+          continue;
+        }
+        // Enemy red plasma orb hitting tactical cover or player / vehicle
+        if (p.pos.y < 2.5 && this.city.resolveCollision(_tmpVec.copy(p.pos), 0.22)) {
+          this.spawnImpactBurst(p.pos, 'spark');
+          p.active = false;
+          p.mesh.visible = false;
+        } else if (p.pos.distanceToSquared(focusPos) < (this.activeVehicle ? 2.8 : 1.45) ** 2) {
+          if (spawnProtectionLeft <= 0) {
+            this.applyPlayerDamage(p.damage);
+          } else {
+            this.spawnRing(focusPos, 0x22d3ee, 2.8, 0.25);
+          }
+          p.active = false;
+          p.mesh.visible = false;
+        }
+      }
+    }
+
+    // Update Floating Pickup Orbs (Green HP +35, Blue Shield +50)
+    for (let i = 0; i < MAX_PICKUPS; i++) {
+      const orb = this.pickups[i];
+      if (!orb.active) {
+        if (i < 8 && orb.respawnTimer > 0) {
+          orb.respawnTimer -= delta;
+          if (orb.respawnTimer <= 0) {
+            orb.active = true;
+            orb.mesh.visible = true;
+          }
+        }
+        continue;
+      }
+
+      orb.mesh.rotation.y = elapsed * 2.2 + orb.bobPhase;
+      orb.mesh.position.set(orb.pos.x, orb.pos.y + Math.sin(elapsed * 3.0 + orb.bobPhase) * 0.22, orb.pos.z);
+
+      const dSq = Math.hypot(orb.pos.x - focusPos.x, orb.pos.z - focusPos.z);
+      if (dSq < (this.activeVehicle ? 3.8 : 2.3) && !this.isDead) {
+        if (orb.kind === 'hp') {
+          this.hp = Math.min(this.maxHp, this.hp + 35);
+          this.audio.playPickup(true);
+        } else {
+          this.shield = Math.min(this.maxShield, this.shield + 50);
+          this.audio.playPickup(false);
+        }
+        this.spawnRing(orb.pos, orb.kind === 'hp' ? 0x4ade80 : 0x22d3ee, 3.0, 0.3);
+        orb.active = false;
+        orb.mesh.visible = false;
+        if (i < 8) orb.respawnTimer = 14.0;
+      }
+    }
+
+    // Update Shockwave Rings, Beams, and Burst Particles
+    for (const r of this.rings) {
+      if (!r.active) continue;
+      r.age += delta;
+      const t = r.age / r.duration;
+      if (t >= 1) {
+        r.active = false;
+        r.mesh.visible = false;
+        continue;
+      }
+      r.mesh.scale.setScalar(0.5 + t * r.maxScale);
+      (r.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.85;
+    }
+
+    for (const b of this.beams) {
+      if (!b.active) continue;
+      b.age += delta;
+      if (b.age >= b.duration) {
+        b.active = false;
+        b.mesh.visible = false;
+        continue;
+      }
+      (b.mesh.material as THREE.MeshBasicMaterial).opacity = 1 - b.age / b.duration;
+    }
+
+    for (const pt of this.particles) {
+      if (!pt.active) continue;
+      pt.age += delta;
+      if (pt.age >= pt.duration) {
+        pt.active = false;
+        pt.mesh.visible = false;
+        continue;
+      }
+      pt.vel.y -= 18 * delta;
+      pt.mesh.position.addScaledVector(pt.vel, delta);
+      (pt.mesh.material as THREE.MeshBasicMaterial).opacity = 1 - pt.age / pt.duration;
+    }
+
+    // Update Damage Numbers lifetime
+    for (let i = this.damagePops.length - 1; i >= 0; i--) {
+      this.damagePops[i].age += delta;
+      this.damagePops[i].worldPos.y += delta * 1.8;
+      if (this.damagePops[i].age >= this.damagePops[i].duration) {
+        this.damagePops.splice(i, 1);
+      }
+    }
+
+    // === Mission Beacon, Briefcase Pickups & Wanted Evade Timer ===
+    if (this.missionBeacon.visible) {
+      this.missionBeacon.rotation.y = elapsed * 0.85;
+    }
+    if (!combatLocked && !this.isDead) {
+      if (this.missionKind === 'deliver' && this.activeVehicle) {
+        const dWp = Math.hypot(focusPos.x - this.waypoint.x, focusPos.z - this.waypoint.z);
+        if (dWp < 12) {
+          this.missionProgress = 1;
+          this.completeMission();
+        }
+      } else if (this.missionKind === 'heist') {
+        let firstActive: THREE.Vector3 | null = null;
+        for (const bc of this.briefcases) {
+          if (!bc.active) continue;
+          bc.mesh.rotation.y = elapsed * 2.1;
+          bc.mesh.position.y = bc.pos.y + Math.sin(elapsed * 3.0) * 0.18;
+          if (!firstActive) firstActive = bc.pos;
+          if (Math.hypot(bc.pos.x - focusPos.x, bc.pos.z - focusPos.z) < (this.activeVehicle ? 4.8 : 2.8)) {
+            bc.active = false;
+            bc.mesh.visible = false;
+            this.missionProgress++;
+            this.cash += 250;
+            this.audio.playCashChime();
+            this.showToast(`Koper Diambil (${this.missionProgress}/${this.missionTarget}) +$250`, '#facc15', 2.0);
+            if (this.missionProgress >= this.missionTarget) {
+              this.completeMission();
+              break;
+            }
+          }
+        }
+        if (this.missionKind === 'heist' && firstActive) {
+          this.waypoint.copy(firstActive);
+          this.missionBeacon.position.set(firstActive.x, 0, firstActive.z);
+          this.missionBeacon.visible = true;
+        }
+      }
+
+      // Wanted level police evade countdown when no enemy sees you
+      if (this.wantedStars > 0) {
+        let policeSeeing = false;
+        const sightRange = 46 + this.wantedStars * 6;
+        for (let i = 0; i < this.droneCap; i++) {
+          const d = this.drones[i];
+          if (d.active && d.phase === 'aggro' && d.pos.distanceTo(focusPos) < sightRange) {
+            policeSeeing = true;
+            break;
+          }
+        }
+        if (!policeSeeing) {
+          for (let i = 0; i < this.robotCap; i++) {
+            const r = this.robots[i];
+            if (r.active && r.phase === 'aggro' && r.pos.distanceTo(focusPos) < sightRange) {
+              policeSeeing = true;
+              break;
+            }
+          }
+        }
+        if (policeSeeing) {
+          this.wantedEvading = false;
+          this.wantedEvadeTimer = 0;
+        } else {
+          this.wantedEvading = true;
+          this.wantedEvadeDuration = 9 + this.wantedStars * 2.5;
+          this.wantedEvadeTimer += delta;
+          if (this.wantedEvadeTimer >= this.wantedEvadeDuration) {
+            this.clearWanted(false);
+          }
+        }
+      }
+    }
+
+    // Update procedural police siren & vehicle radio
+    this.audio.updateAtmosphereAudio(
+      delta,
+      combatLocked ? 0 : this.wantedStars,
+      this.wantedEvading,
+      this.activeVehicle !== null && !combatLocked
+    );
+  }
+
+  public getRadarBlips(out: RadarBlip[]) {
+    out.length = 0;
+    for (const v of this.vehicles) {
+      if (v === this.activeVehicle) continue;
+      out.push({ x: v.pos.x, z: v.pos.z, kind: 'vehicle' });
+    }
+    for (let i = 0; i < this.droneCap; i++) {
+      const d = this.drones[i];
+      if (!d.active) continue;
+      out.push({
+        x: d.pos.x,
+        z: d.pos.z,
+        kind: d.phase === 'aggro' ? 'drone_aggro' : 'drone_patrol',
+        policeCone: this.wantedStars > 0 && d.phase === 'aggro',
+        yaw: d.group.rotation.y,
+      });
+    }
+    for (let i = 0; i < this.robotCap; i++) {
+      const r = this.robots[i];
+      if (!r.active) continue;
+      out.push({
+        x: r.pos.x,
+        z: r.pos.z,
+        kind: r.phase === 'aggro' ? 'robot_aggro' : 'robot_patrol',
+        policeCone: this.wantedStars > 0 && r.phase === 'aggro',
+        yaw: r.yaw,
+      });
+    }
+    for (const orb of this.pickups) {
+      if (!orb.active) continue;
+      out.push({
+        x: orb.pos.x,
+        z: orb.pos.z,
+        kind: orb.kind === 'hp' ? 'hp' : 'shield',
+      });
+    }
+    for (const bc of this.briefcases) {
+      if (!bc.active) continue;
+      out.push({ x: bc.pos.x, z: bc.pos.z, kind: 'briefcase' });
+    }
+    if (this.missionKind === 'deliver' || this.missionKind === 'heist') {
+      out.push({ x: this.waypoint.x, z: this.waypoint.z, kind: 'mission' });
+    }
+  }
+
+  public getSnapshot(): CombatSnapshot {
+    const projected: FloatingDamage[] = [];
+    for (let i = 0; i < this.damagePops.length; i++) {
+      const pop = this.damagePops[i];
+      _projVec.copy(pop.worldPos).project(this.camera);
+      if (_projVec.z >= -1 && _projVec.z <= 1) {
+        projected.push({
+          id: pop.id,
+          amount: pop.amount,
+          sx: (_projVec.x * 0.5 + 0.5) * 100,
+          sy: (-_projVec.y * 0.5 + 0.5) * 100,
+          color: pop.color,
+          isKill: pop.isKill,
+          life: 1 - pop.age / pop.duration,
+        });
+      }
+    }
+
+    const v = this.activeVehicle;
+    const focusX = v ? v.pos.x : this.camera.position.x;
+    const focusZ = v ? v.pos.z : this.camera.position.z;
+    return {
+      difficulty: this.difficulty,
+      weaponId: this.activeWeapon,
+      hp: Math.round(this.hp),
+      maxHp: this.maxHp,
+      shield: Math.round(this.shield),
+      maxShield: this.maxShield,
+      streak: this.streak,
+      isDead: this.isDead,
+      activeVehicle: v ? v.id : null,
+      vehicleSpeedKmh: v ? Math.round(Math.hypot(v.speed, v.velY) * 4.2) : 0,
+      vehicleAltitudeM: v ? Math.round(v.pos.y) : 0,
+      secondaryReady: v ? 1 - Math.min(1, v.secondaryTimer / v.spec.secondaryCooldown) : 1,
+      nearbyVehicleName: this.nearbyVehicle ? this.nearbyVehicle.spec.name : null,
+      nearbyVehicleId: this.nearbyVehicle ? this.nearbyVehicle.id : null,
+      hitmarkerActive: this.hitmarkerTimer > 0,
+      hitmarkerKill: this.hitmarkerKill,
+      damageFlash: this.damageFlash,
+      damageNumbers: projected,
+      isAds: this.getIsAds(),
+      adsZoom: this.getAdsZoom(),
+      spawnProtectionLeft: Number(this.lastSpawnProtectionLeft.toFixed(1)),
+      cash: this.cash,
+      wantedStars: this.wantedStars,
+      wantedEvading: this.wantedEvading,
+      wantedEvadePct: this.wantedEvading
+        ? Math.min(1, this.wantedEvadeTimer / Math.max(1, this.wantedEvadeDuration))
+        : 0,
+      specialId: this.specialId,
+      specialEnergy: Math.round(this.specialEnergy),
+      specialActive: this.specialActive,
+      mission: {
+        kind: this.missionKind,
+        title: this.missionTitle,
+        detail: this.missionDetail,
+        progress: this.missionProgress,
+        target: this.missionTarget,
+        reward: this.missionReward,
+        waypointX: this.waypoint.x,
+        waypointZ: this.waypoint.z,
+        distanceM: Math.round(Math.hypot(this.waypoint.x - focusX, this.waypoint.z - focusZ)),
+      },
+      missionsCompleted: this.missionsCompleted,
+      stuntsCompleted: this.stuntsCompleted,
+      toastText: this.toastText,
+      toastColor: this.toastColor,
+      lastHospitalFee: this.lastHospitalFee,
+      timeScale: this.getTimeScale(),
+    };
+  }
+
+  public dispose() {
+    this.audio.updateVehicleEngine(null, 0, false);
+    this.camera.remove(this.weaponMount);
+    for (const v of this.vehicles) {
+      v.group.parent?.remove(v.group);
+    }
+    for (const d of this.drones) {
+      d.group.parent?.remove(d.group);
+    }
+    for (const r of this.robots) {
+      r.group.parent?.remove(r.group);
+    }
+    for (const p of this.projectiles) p.mesh.parent?.remove(p.mesh);
+    for (const orb of this.pickups) orb.mesh.parent?.remove(orb.mesh);
+    for (const r of this.rings) r.mesh.parent?.remove(r.mesh);
+    for (const b of this.beams) b.mesh.parent?.remove(b.mesh);
+    for (const pt of this.particles) pt.mesh.parent?.remove(pt.mesh);
+    this.missionBeacon.parent?.remove(this.missionBeacon);
+    for (const bc of this.briefcases) bc.mesh.parent?.remove(bc.mesh);
+    this.sharedGeos.forEach((g) => g.dispose());
+    this.sharedMats.forEach((m) => m.dispose());
+  }
+}

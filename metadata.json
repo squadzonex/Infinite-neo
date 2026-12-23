@@ -1,0 +1,6 @@
+{
+  "name": "Infinite Neo-Metropolis",
+  "description": "Game aksi kota futuristik 3D dengan kendaraan tempur dan eksplorasi bebas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
