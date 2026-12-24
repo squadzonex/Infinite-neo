@@ -16,6 +16,7 @@ interface MiniMapRadarProps {
   wantedStars?: number;
   wantedEvading?: boolean;
   waypoint?: { x: number; z: number } | null;
+  onClickMap?: () => void;
 }
 
 const RADAR_RANGE_METERS = 92;
@@ -34,6 +35,7 @@ export function MiniMapRadar({
   wantedStars = 0,
   wantedEvading = false,
   waypoint = null,
+  onClickMap,
 }: MiniMapRadarProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -87,11 +89,15 @@ export function MiniMapRadar({
       const w = (b.maxX - b.minX) * scale;
       const h = (b.maxZ - b.minZ) * scale;
       ctx.fillStyle =
-        b.archetype === 4
-          ? 'rgba(148, 163, 184, 0.34)'
-          : b.archetype === 2
-            ? 'rgba(120, 113, 108, 0.34)'
-            : 'rgba(100, 116, 139, 0.36)';
+        b.district === 'park'
+          ? 'rgba(34, 197, 94, 0.36)'
+          : b.district === 'harbor'
+            ? 'rgba(249, 115, 22, 0.32)'
+            : b.archetype === 4
+              ? 'rgba(148, 163, 184, 0.34)'
+              : b.archetype === 2
+                ? 'rgba(120, 113, 108, 0.34)'
+                : 'rgba(100, 116, 139, 0.36)';
       ctx.fillRect(x1, z1, w, h);
     }
 
@@ -157,6 +163,28 @@ export function MiniMapRadar({
         ctx.lineWidth = 1;
         ctx.fillRect(bx - 3.3, bz - 3.3, 6.6, 6.6);
         ctx.strokeRect(bx - 3.3, bz - 3.3, 6.6, 6.6);
+      } else if (blip.kind === 'courier') {
+        ctx.fillStyle = '#f97316';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(bx, bz, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (blip.kind === 'stunt') {
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(bx, bz, 3.2, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (blip.kind === 'pin') {
+        ctx.fillStyle = '#22d3ee';
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(bx, bz, 4.0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
       } else if (blip.kind === 'briefcase') {
         ctx.fillStyle = '#facc15';
         ctx.fillRect(bx - 3.2, bz - 2.6, 6.4, 5.2);
@@ -253,7 +281,11 @@ export function MiniMapRadar({
   return (
     <div
       style={{ width }}
-      className="rounded-sm border-2 border-black/85 bg-[#090d16]/95 shadow-[0_6px_20px_rgba(0,0,0,0.65)] overflow-hidden shrink-0"
+      onClick={onClickMap}
+      title={onClickMap ? 'Klik untuk buka Peta Kota (M)' : undefined}
+      className={`rounded-sm border-2 border-black/85 bg-[#090d16]/95 shadow-[0_6px_20px_rgba(0,0,0,0.65)] overflow-hidden shrink-0 ${
+        onClickMap ? 'cursor-pointer pointer-events-auto hover:border-cyan-400/70 transition-colors' : ''
+      }`}
     >
       <canvas
         ref={canvasRef}

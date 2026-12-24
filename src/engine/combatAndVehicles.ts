@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { InfiniteCityManager } from './cityChunks';
 import { PedestrianCrowd } from './pedestrians';
+import { PLAYER_OUTFITS, PlayerAvatar } from './playerAvatar';
 import type { ProceduralAudioEngine, VehicleAudioClass } from './proceduralAudio';
 import {
   createAeroCanardGeo,
@@ -19,12 +20,21 @@ import {
   createWheelGeometry,
   normalizeGeo,
 } from './proceduralGeometry';
+import { StreetPropsManager, type DestructibleHitEvent } from './streetProps';
 
 export type WeaponId = 0 | 1 | 2 | 3;
 export type DifficultyId = 'easy' | 'normal' | 'hard';
 export type VehicleClassId = 'interceptor' | 'tank' | 'bike' | 'sedan' | 'buggy' | 'striker';
 export type SpecialAbilityId = 'bullet_time' | 'driving_focus' | 'rage_mode';
-export type MissionKind = 'deliver' | 'hunt' | 'heist';
+export type MissionKind = 'deliver' | 'hunt' | 'heist' | 'race' | 'chase' | 'gang_raid';
+
+export interface PlayerStats {
+  kills: number;
+  totalCashEarned: number;
+  vehiclesStolen: number;
+  distanceM: number;
+  highestWanted: number;
+}
 
 export interface SpecialAbilityConfig {
   id: SpecialAbilityId;
@@ -330,7 +340,10 @@ export interface RadarBlip {
     | 'hp'
     | 'shield'
     | 'mission'
-    | 'briefcase';
+    | 'briefcase'
+    | 'courier'
+    | 'stunt'
+    | 'pin';
   policeCone?: boolean;
   yaw?: number;
 }
@@ -341,6 +354,14 @@ export interface CombatSnapshot {
   weaponLevels: [number, number, number, number];
   armorTier: number;
   vehicleColorHex: number;
+  thirdPersonMode: boolean;
+  outfitId: string;
+  helmetOn: boolean;
+  districtName: string;
+  districtColor: string;
+  customPin: { x: number; z: number } | null;
+  missionTimerLeft: number;
+  stats: PlayerStats;
   hp: number;
   maxHp: number;
   shield: number;
@@ -562,8 +583,15 @@ export class CombatAndVehicleSystem {
     redNavMat: THREE.MeshBasicMaterial;
   } | null = null;
 
-  // Walking Pedestrian Crowd
+  // Walking Pedestrian Crowd, Third-Person Player Avatar & Street Props / Traffic Lights
   private pedestrians: PedestrianCrowd;
+  private avatar: PlayerAvatar;
+  private streetProps: StreetPropsManager;
+  private thirdPersonMode = false;
+  private outfitId = PLAYER_OUTFITS[0].id;
+  private helmetOn = true;
+  private lastWalkPos = new THREE.Vector3(0, 1.7, 16);
+  private lastWalkYaw = 0;
 
   // 4 First-Person 3D Viewmodel Weapons + Upgrade Levels
   private weaponMount = new THREE.Group();
@@ -621,11 +649,18 @@ export class CombatAndVehicleSystem {
   private shakeIntensity = 0;
   private lastSpawnProtectionLeft = 0;
 
-  // === City Gameplay Systems: Wanted 5★, Cash $, Specials, Missions, Briefcases, Stunt Jumps ===
+  // === City Gameplay Systems: Wanted 5★, Cash $, Specials, Missions, Stunts, GPS Pin, Stats ===
   private cash = 500;
   private missionsCompleted = 0;
   private stuntsCompleted = 0;
   private lastHospitalFee = 0;
+  private stats: PlayerStats = {
+    kills: 0,
+    totalCashEarned: 0,
+    vehiclesStolen: 0,
+    distanceM: 0,
+    highestWanted: 0,
+  };
 
   private wantedHeat = 0; // 0..500 (100 per star)
   private wantedStars = 0; // 0..5
@@ -654,6 +689,25 @@ export class CombatAndVehicleSystem {
   private waypoint = new THREE.Vector3(64, 0, -64);
   private missionBeacon: THREE.Group;
   private briefcases: { active: boolean; pos: THREE.Vector3; mesh: THREE.Mesh }[] = [];
+
+  // Race checkpoints, Rogue Courier Chase, Gang Raid Outpost, Stunt Rings & Custom GPS Pin
+  private stuntRings: { active: boolean; pos: THREE.Vector3; mesh: THREE.Mesh; cooldown: number }[] = [];
+  private raceCheckpoints: { active: boolean; pos: THREE.Vector3; mesh: THREE.Mesh }[] = [];
+  private missionTimerLeft = 0;
+  private rogueCourier!: {
+    active: boolean;
+    group: THREE.Group;
+    pos: THREE.Vector3;
+    yaw: number;
+    axis: 'x' | 'z';
+    dir: 1 | -1;
+    hp: number;
+    maxHp: number;
+    turnCd: number;
+  };
+  private gangOutpost!: { active: boolean; center: THREE.Vector3; mesh: THREE.Group };
+  private customPin: { x: number; z: number } | null = null;
+  private pinBeacon!: THREE.Group;
 
   constructor(
     scene: THREE.Scene,
@@ -685,11 +739,19 @@ export class CombatAndVehicleSystem {
     this.weaponMount.add(this.muzzleLight);
 
     this.missionBeacon = this.buildMissionBeacon();
+    this.pinBeacon = this.buildCustomPinBeacon();
     this.buildBriefcasePool();
+    this.buildStuntRings();
+    this.buildRaceCheckpoints();
+    this.buildRogueCourier();
+    this.buildGangOutpost();
     this.loadProgress();
     this.maxShield = 100 + ARMOR_TIER_BONUSES[this.armorTier];
     this.shield = this.maxShield;
     this.pedestrians = new PedestrianCrowd(scene, initialDroneCap >= 12 ? 24 : 16);
+    this.avatar = new PlayerAvatar(scene);
+    this.avatar.setOutfit(this.outfitId, this.helmetOn);
+    this.streetProps = new StreetPropsManager(scene);
     this.buildViewmodelWeapons();
     this.buildVehicles();
     this.buildDronePool();
@@ -711,6 +773,9 @@ export class CombatAndVehicleSystem {
         weaponLevels: number[];
         armorTier: number;
         garageColorHex: number;
+        outfitId: string;
+        helmetOn: boolean;
+        stats: Partial<PlayerStats>;
       }>;
       if (typeof parsed.cash === 'number' && Number.isFinite(parsed.cash)) {
         this.cash = Math.max(0, Math.round(parsed.cash));
@@ -735,6 +800,21 @@ export class CombatAndVehicleSystem {
       if (typeof parsed.garageColorHex === 'number') {
         this.garageColorHex = parsed.garageColorHex;
       }
+      if (typeof parsed.outfitId === 'string' && PLAYER_OUTFITS.some((o) => o.id === parsed.outfitId)) {
+        this.outfitId = parsed.outfitId;
+      }
+      if (typeof parsed.helmetOn === 'boolean') {
+        this.helmetOn = parsed.helmetOn;
+      }
+      if (parsed.stats) {
+        this.stats = {
+          kills: Math.max(0, Math.round(parsed.stats.kills ?? 0)),
+          totalCashEarned: Math.max(0, Math.round(parsed.stats.totalCashEarned ?? 0)),
+          vehiclesStolen: Math.max(0, Math.round(parsed.stats.vehiclesStolen ?? 0)),
+          distanceM: Math.max(0, Math.round(parsed.stats.distanceM ?? 0)),
+          highestWanted: THREE.MathUtils.clamp(Math.round(parsed.stats.highestWanted ?? 0), 0, 5),
+        };
+      }
     } catch {
       // Ignore storage failures
     }
@@ -751,6 +831,12 @@ export class CombatAndVehicleSystem {
           weaponLevels: this.weaponLevels,
           armorTier: this.armorTier,
           garageColorHex: this.garageColorHex,
+          outfitId: this.outfitId,
+          helmetOn: this.helmetOn,
+          stats: {
+            ...this.stats,
+            distanceM: Math.round(this.stats.distanceM),
+          },
         })
       );
     } catch {
@@ -808,17 +894,126 @@ export class CombatAndVehicleSystem {
     }
   }
 
+  private buildCustomPinBeacon(): THREE.Group {
+    const grp = new THREE.Group();
+    const beamGeo = this.trackGeo(new THREE.CylinderGeometry(0.6, 1.8, 70, 12, 1, true));
+    const beamMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x22d3ee,
+        transparent: true,
+        opacity: 0.34,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    const beam = new THREE.Mesh(beamGeo, beamMat);
+    beam.position.y = 35;
+    const ringGeo = this.trackGeo(new THREE.TorusGeometry(2.4, 0.22, 6, 22));
+    ringGeo.rotateX(Math.PI / 2);
+    const ringMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0x67e8f9 }));
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.position.y = 0.45;
+    grp.add(beam, ring);
+    grp.visible = false;
+    this.scene.add(grp);
+    return grp;
+  }
+
+  private buildStuntRings() {
+    const ringGeo = this.trackGeo(new THREE.TorusGeometry(3.4, 0.24, 8, 24));
+    const ringMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xfacc15 }));
+    for (let i = 0; i < 4; i++) {
+      const mesh = new THREE.Mesh(ringGeo, ringMat);
+      this.scene.add(mesh);
+      const item = { active: true, pos: new THREE.Vector3(), mesh, cooldown: 0 };
+      this.placeStuntRing(item, new THREE.Vector3(0, 1.7, 16), i);
+      this.stuntRings.push(item);
+    }
+  }
+
+  private placeStuntRing(ring: { active: boolean; pos: THREE.Vector3; mesh: THREE.Mesh; cooldown: number }, center: THREE.Vector3, seed: number) {
+    const roadX = this.snapRoadCoord(center.x + ((seed % 2 === 0 ? 1 : -1) * 64));
+    const roadZ = this.snapRoadCoord(center.z + ((seed < 2 ? -1 : 1) * 64));
+    const high = seed % 2 === 0;
+    ring.pos.set(roadX, high ? 9.5 + (seed % 3) * 2.5 : 3.2, roadZ + (high ? 0 : 18));
+    ring.mesh.position.copy(ring.pos);
+    ring.mesh.rotation.y = seed % 2 === 0 ? 0 : Math.PI / 2;
+    ring.active = true;
+    ring.cooldown = 0;
+    ring.mesh.visible = true;
+  }
+
+  private buildRaceCheckpoints() {
+    const geo = this.trackGeo(new THREE.TorusGeometry(4.5, 0.3, 8, 28));
+    const mat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
+    for (let i = 0; i < 5; i++) {
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.raceCheckpoints.push({ active: false, pos: new THREE.Vector3(), mesh });
+    }
+  }
+
+  private buildRogueCourier() {
+    const built = this.createVehicleMesh('sedan', 0xf97316, false);
+    built.group.visible = false;
+    this.scene.add(built.group);
+    this.rogueCourier = {
+      active: false,
+      group: built.group,
+      pos: new THREE.Vector3(),
+      yaw: 0,
+      axis: 'z',
+      dir: 1,
+      hp: 260,
+      maxHp: 260,
+      turnCd: 0,
+    };
+  }
+
+  private buildGangOutpost() {
+    const grp = new THREE.Group();
+    const coreGeo = this.trackGeo(new THREE.OctahedronGeometry(1.4, 0));
+    const coreMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xef4444 }));
+    const ringGeo = this.trackGeo(new THREE.TorusGeometry(6.5, 0.22, 6, 26));
+    ringGeo.rotateX(Math.PI / 2);
+    const ringMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xf97316 }));
+    const core = new THREE.Mesh(coreGeo, coreMat);
+    core.position.y = 2.6;
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.position.y = 0.35;
+    grp.add(core, ring);
+    grp.visible = false;
+    this.scene.add(grp);
+    this.gangOutpost = { active: false, center: new THREE.Vector3(), mesh: grp };
+  }
+
   private snapRoadCoord(val: number): number {
     return Math.round(val / 64) * 64;
+  }
+
+  private addCash(amount: number) {
+    if (amount <= 0) return;
+    this.cash += amount;
+    this.stats.totalCashEarned += amount;
   }
 
   private startMission(kind: MissionKind, center: THREE.Vector3) {
     this.missionKind = kind;
     this.missionProgress = 0;
+    this.missionTimerLeft = 0;
     for (const bc of this.briefcases) {
       bc.active = false;
       bc.mesh.visible = false;
     }
+    for (const rc of this.raceCheckpoints) {
+      rc.active = false;
+      rc.mesh.visible = false;
+    }
+    this.rogueCourier.active = false;
+    this.rogueCourier.group.visible = false;
+    this.gangOutpost.active = false;
+    this.gangOutpost.mesh.visible = false;
 
     if (kind === 'deliver') {
       this.missionTarget = 1;
@@ -837,7 +1032,7 @@ export class CombatAndVehicleSystem {
       this.missionDetail = 'Lumpuhkan 3 robot atau drone keamanan';
       this.missionBeacon.visible = false;
       this.waypoint.set(center.x, 0, center.z);
-    } else {
+    } else if (kind === 'heist') {
       this.missionTarget = 3;
       this.missionReward = 2000;
       this.missionTitle = 'Heist Koper Uang';
@@ -859,11 +1054,94 @@ export class CombatAndVehicleSystem {
       this.waypoint.copy(this.briefcases[0].pos);
       this.missionBeacon.position.set(this.waypoint.x, 0, this.waypoint.z);
       this.missionBeacon.visible = true;
+    } else if (kind === 'race') {
+      this.missionTarget = 5;
+      this.missionReward = 2200;
+      this.missionTimerLeft = 75;
+      this.missionTitle = 'Balapan Checkpoint Kota';
+      this.missionDetail = 'Lewati 5 cincin biru sebelum waktu habis';
+      const baseX = this.snapRoadCoord(center.x);
+      const baseZ = this.snapRoadCoord(center.z);
+      const pathOffsets: [number, number, boolean][] = [
+        [0, -64, false],
+        [64, -64, true],
+        [64, -128, false],
+        [0, -128, true],
+        [-64, -64, false],
+      ];
+      for (let i = 0; i < 5; i++) {
+        const rc = this.raceCheckpoints[i];
+        rc.active = i === 0;
+        rc.pos.set(baseX + pathOffsets[i][0], 3.2, baseZ + pathOffsets[i][1]);
+        rc.mesh.position.copy(rc.pos);
+        rc.mesh.rotation.y = pathOffsets[i][2] ? Math.PI / 2 : 0;
+        rc.mesh.visible = i === 0;
+      }
+      this.waypoint.copy(this.raceCheckpoints[0].pos);
+      this.missionBeacon.position.set(this.waypoint.x, 0, this.waypoint.z);
+      this.missionBeacon.visible = true;
+    } else if (kind === 'chase') {
+      this.missionTarget = 1;
+      this.missionReward = 2500;
+      this.missionTimerLeft = 80;
+      this.missionTitle = 'Kejar Kurir Kabur';
+      this.missionDetail = 'Tembak atau tabrak mobil oranye yang melarikan diri';
+      const rx = this.snapRoadCoord(center.x + 64) + 4.2;
+      const rz = this.snapRoadCoord(center.z - 64);
+      const rc = this.rogueCourier;
+      rc.active = true;
+      rc.axis = 'z';
+      rc.dir = -1;
+      rc.yaw = 0;
+      rc.maxHp = Math.round(280 * DIFFICULTY_CONFIGS[this.difficulty].enemyHpMult);
+      rc.hp = rc.maxHp;
+      rc.turnCd = 0;
+      rc.pos.set(rx, 0.35, rz);
+      rc.group.position.copy(rc.pos);
+      rc.group.rotation.set(0, rc.yaw, 0);
+      rc.group.visible = true;
+      this.waypoint.copy(rc.pos);
+      this.missionBeacon.visible = false;
+    } else {
+      // gang_raid
+      this.missionTarget = 4;
+      this.missionReward = 2800;
+      this.missionTitle = 'Serbuan Markas Geng Robot';
+      this.missionDetail = 'Lumpuhkan 4 unit geng robot di markas merah';
+      const gx = this.snapRoadCoord(center.x + (Math.random() < 0.5 ? 64 : -64));
+      const gz = this.snapRoadCoord(center.z - 64);
+      this.gangOutpost.active = true;
+      this.gangOutpost.center.set(gx, 0, gz);
+      this.gangOutpost.mesh.position.set(gx, 0, gz);
+      this.gangOutpost.mesh.visible = true;
+      // Bring up to 4 active robots right around the outpost!
+      for (let i = 0; i < Math.min(4, this.robotCap); i++) {
+        const r = this.robots[i];
+        const ang = (i / 4) * Math.PI * 2;
+        const rx = gx + Math.cos(ang) * 7.5;
+        const rz = gz + Math.sin(ang) * 7.5;
+        r.active = true;
+        r.tier = i < 2 ? 'enforcer' : 'standard';
+        r.armorMat.color.setHex(i < 2 ? 0x6b1d2f : 0x3a4654);
+        r.group.scale.setScalar(i < 2 ? 1.22 : 1.0);
+        r.maxHp = Math.round((i < 2 ? 220 : 130) * DIFFICULTY_CONFIGS[this.difficulty].enemyHpMult);
+        r.hp = r.maxHp;
+        r.pos.set(rx, this.city.getSurfaceHeight(rx, rz, 0, 1.0), rz);
+        r.homeX = rx;
+        r.homeZ = rz;
+        r.phase = 'aggro';
+        r.stunTimer = 0;
+        r.group.position.copy(r.pos);
+        r.group.visible = true;
+      }
+      this.waypoint.set(gx, 0, gz);
+      this.missionBeacon.position.set(gx, 0, gz);
+      this.missionBeacon.visible = true;
     }
   }
 
   public cycleMission() {
-    const order: MissionKind[] = ['deliver', 'hunt', 'heist'];
+    const order: MissionKind[] = ['deliver', 'hunt', 'heist', 'race', 'chase', 'gang_raid'];
     const next = order[(order.indexOf(this.missionKind) + 1) % order.length];
     this.startMission(next, this.camera.position);
     this.showToast(`Misi Baru: ${this.missionTitle}`, '#f0abfc', 2.8);
@@ -871,11 +1149,11 @@ export class CombatAndVehicleSystem {
 
   private completeMission() {
     this.missionsCompleted++;
-    this.cash += this.missionReward;
+    this.addCash(this.missionReward);
     this.saveProgress();
     this.audio.playCashChime();
     this.showToast(`MISSION PASSED +$${this.missionReward.toLocaleString()}`, '#facc15', 4.0);
-    const order: MissionKind[] = ['deliver', 'hunt', 'heist'];
+    const order: MissionKind[] = ['deliver', 'hunt', 'heist', 'race', 'chase', 'gang_raid'];
     const next = order[(order.indexOf(this.missionKind) + 1) % order.length];
     this.startMission(next, this.camera.position);
   }
@@ -885,10 +1163,12 @@ export class CombatAndVehicleSystem {
     const newStars = Math.min(5, Math.floor(this.wantedHeat / 100));
     if (newStars > this.wantedStars) {
       this.wantedStars = newStars;
+      this.stats.highestWanted = Math.max(this.stats.highestWanted, this.wantedStars);
       this.showToast(`WANTED ★${this.wantedStars}`, '#ef4444', 2.4);
     } else if (this.wantedStars === 0 && this.wantedHeat >= 45) {
       this.wantedStars = 1;
       this.wantedHeat = Math.max(this.wantedHeat, 100);
+      this.stats.highestWanted = Math.max(this.stats.highestWanted, 1);
       this.showToast('WANTED ★1', '#ef4444', 2.4);
     }
     this.wantedEvading = false;
@@ -1172,6 +1452,76 @@ export class CombatAndVehicleSystem {
       1.8
     );
     return this.activeVehicle.flightMode;
+  }
+
+  public toggleCameraPerspective(): boolean {
+    this.thirdPersonMode = !this.thirdPersonMode;
+    this.weaponMount.visible = !this.activeVehicle && !this.thirdPersonMode;
+    this.showToast(
+      this.thirdPersonMode ? 'Kamera Orang Ketiga (TPS)' : 'Kamera Orang Pertama (FPS)',
+      '#38bdf8',
+      1.6
+    );
+    return this.thirdPersonMode;
+  }
+
+  public isThirdPerson(): boolean {
+    return this.thirdPersonMode;
+  }
+
+  public setOutfit(outfitId: string) {
+    if (!PLAYER_OUTFITS.some((o) => o.id === outfitId)) return;
+    this.outfitId = outfitId;
+    this.avatar.setOutfit(this.outfitId, this.helmetOn);
+    this.saveProgress();
+    const def = PLAYER_OUTFITS.find((o) => o.id === outfitId);
+    this.showToast(`Kostum: ${def?.name ?? outfitId}`, '#38bdf8', 1.8);
+  }
+
+  public toggleHelmet(): boolean {
+    this.helmetOn = !this.helmetOn;
+    this.avatar.setOutfit(this.outfitId, this.helmetOn);
+    this.saveProgress();
+    this.showToast(this.helmetOn ? 'Helm Taktis: Dipakai' : 'Helm Taktis: Dilepas', '#facc15', 1.6);
+    return this.helmetOn;
+  }
+
+  public setCustomPin(x: number, z: number) {
+    this.customPin = { x: Math.round(x), z: Math.round(z) };
+    this.pinBeacon.position.set(this.customPin.x, 0, this.customPin.z);
+    this.pinBeacon.visible = true;
+    this.showToast(`Pin GPS dipasang (${this.customPin.x}, ${this.customPin.z})`, '#22d3ee', 2.0);
+  }
+
+  public clearCustomPin() {
+    this.customPin = null;
+    this.pinBeacon.visible = false;
+    this.showToast('Pin GPS dihapus', '#94a3b8', 1.4);
+  }
+
+  public getAllLoadedBuildingRects(out: import('./cityChunks').RadarBuildingRect[]) {
+    this.city.getAllLoadedBuildingRects(out);
+  }
+
+  private handleStreetPropHits(hits: DestructibleHitEvent[]) {
+    for (const h of hits) {
+      const p = new THREE.Vector3(h.x, h.y, h.z);
+      if (h.kind === 'barrel') {
+        this.applySplashDamage(p, 8.5, 95, 0xef4444, '#ef4444');
+        this.addHeat(55);
+      } else if (h.kind === 'crate') {
+        this.addCash(180);
+        this.shield = Math.min(this.maxShield, this.shield + 20);
+        this.hp = Math.min(this.maxHp, this.hp + 10);
+        this.saveProgress();
+        this.audio.playCashChime();
+        this.spawnBurst(p, 0x10b981, 10);
+        this.showToast('PETI SUPLAI +$180', '#4ade80', 1.8);
+      } else {
+        this.spawnImpactBurst(p, 'spark');
+        this.addHeat(15);
+      }
+    }
   }
 
   private getWeaponDamage(id: WeaponId): number {
@@ -3092,6 +3442,7 @@ export class CombatAndVehicleSystem {
     this.weaponModels.forEach((m, i) => {
       m.visible = i === id;
     });
+    this.avatar.setWeapon(id);
     this.recoilKick = 0.08;
   }
 
@@ -3168,7 +3519,7 @@ export class CombatAndVehicleSystem {
       this.activeVehicle = null;
       this.maxShield = 100 + ARMOR_TIER_BONUSES[this.armorTier];
       this.shield = Math.min(this.shield, this.maxShield);
-      this.weaponMount.visible = true;
+      this.weaponMount.visible = !this.thirdPersonMode;
       this.audio.updateVehicleEngine(null, 0, false);
       return false;
     }
@@ -3182,6 +3533,7 @@ export class CombatAndVehicleSystem {
       this.shield = Math.max(this.shield, this.maxShield * 0.85);
       this.weaponMount.visible = false;
       this.audio.playPickup(false);
+      this.stats.vehiclesStolen++;
       // Stealing a vehicle raises Wanted Level heat!
       this.addHeat(this.activeVehicle.isPolice ? 145 : 105);
       if (this.missionKind === 'deliver') {
@@ -3203,7 +3555,7 @@ export class CombatAndVehicleSystem {
     this.timeSinceHit = 10;
     if (this.activeVehicle) {
       this.activeVehicle = null;
-      this.weaponMount.visible = true;
+      this.weaponMount.visible = !this.thirdPersonMode;
       this.audio.updateVehicleEngine(null, 0, false);
     }
     if (this.bossMech) {
@@ -3228,7 +3580,7 @@ export class CombatAndVehicleSystem {
       this.isAds = false;
       this.adsBlend = 0;
     }
-    this.weaponMount.visible = !inPhotoMode && this.activeVehicle === null;
+    this.weaponMount.visible = !inPhotoMode && this.activeVehicle === null && !this.thirdPersonMode;
   }
 
   private spawnProjectile(
@@ -3395,12 +3747,13 @@ export class CombatAndVehicleSystem {
     if (killed) {
       const bounty = drone.isGunship && this.wantedStars >= 4 ? 280 : 150;
       this.streak++;
-      this.cash += bounty;
+      this.stats.kills++;
+      this.addCash(bounty);
       this.saveProgress();
       this.addHeat(62);
       this.specialEnergy = Math.min(100, this.specialEnergy + 12);
       this.audio.playCashChime();
-      if (this.missionKind === 'hunt') {
+      if (this.missionKind === 'hunt' || this.missionKind === 'gang_raid') {
         this.missionProgress++;
         if (this.missionProgress >= this.missionTarget) this.completeMission();
       }
@@ -3444,12 +3797,13 @@ export class CombatAndVehicleSystem {
       const isBoss = robot.tier === 'boss';
       const bounty = isBoss ? 1500 : robot.tier === 'enforcer' ? 450 : 280;
       this.streak++;
-      this.cash += bounty;
+      this.stats.kills++;
+      this.addCash(bounty);
       this.saveProgress();
       this.addHeat(isBoss ? 120 : 90);
       this.specialEnergy = Math.min(100, this.specialEnergy + (isBoss ? 40 : 18));
       this.audio.playCashChime();
-      if (this.missionKind === 'hunt') {
+      if (this.missionKind === 'hunt' || this.missionKind === 'gang_raid') {
         this.missionProgress++;
         if (this.missionProgress >= this.missionTarget) this.completeMission();
       }
@@ -3478,6 +3832,14 @@ export class CombatAndVehicleSystem {
     this.audio.playExplosion(1.1);
     this.shakeIntensity = Math.max(this.shakeIntensity, 0.22);
     this.pedestrians.alertDangerNear(center.x, center.z, radius + 24);
+    const propHits = this.streetProps.damageNear(center.x, center.y, center.z, radius * 0.75, maxDmg);
+    if (propHits.length > 0) this.handleStreetPropHits(propHits);
+    if (this.rogueCourier.active) {
+      const cd = this.rogueCourier.pos.distanceTo(center);
+      if (cd <= radius + 1.5) {
+        this.damageRogueCourier(maxDmg * (1 - (cd / (radius + 1.5)) * 0.5), center);
+      }
+    }
 
     for (let i = 0; i < this.droneCap; i++) {
       const d = this.drones[i];
@@ -3554,8 +3916,17 @@ export class CombatAndVehicleSystem {
     (this.muzzleLight.material as THREE.MeshBasicMaterial).color.setHex(w.colorHex).multiplyScalar(3.2);
     this.audio.playWeaponFire(this.activeWeapon);
 
-    this.camera.getWorldDirection(_tmpDir);
-    const origin = this.camera.position.clone().addScaledVector(_tmpDir, 0.85);
+    this.camera.getWorldDirection(_camFwd);
+    let origin: THREE.Vector3;
+    if (this.thirdPersonMode) {
+      _aimPoint.copy(this.camera.position).addScaledVector(_camFwd, 95);
+      origin = new THREE.Vector3(this.lastWalkPos.x, this.lastWalkPos.y - 0.35, this.lastWalkPos.z);
+      _tmpDir.copy(_aimPoint).sub(origin).normalize();
+      origin.addScaledVector(_tmpDir, 0.65);
+    } else {
+      _tmpDir.copy(_camFwd);
+      origin = this.camera.position.clone().addScaledVector(_tmpDir, 0.85);
+    }
     this.pedestrians.alertDangerNear(origin.x, origin.z, 28);
 
     if (this.activeWeapon === 0) {
@@ -3642,16 +4013,38 @@ export class CombatAndVehicleSystem {
         }
       }
       this.spawnBeam(origin, hitEnd, w.colorHex);
+      const propHits = this.streetProps.damageNear(hitEnd.x, hitEnd.y, hitEnd.z, 2.2, wDmg, _tmpDir);
+      if (propHits.length > 0) this.handleStreetPropHits(propHits);
       if (closestDrone) {
         this.damageDrone(closestDrone, wDmg, hitEnd, w.color);
       } else if (closestRobot) {
         this.damageRobot(closestRobot, wDmg, hitEnd, w.color);
+      } else if (this.rogueCourier.active && this.rogueCourier.pos.distanceTo(hitEnd) < 3.4) {
+        this.damageRogueCourier(wDmg, hitEnd);
       } else if (hitWallKind) {
         this.spawnImpactBurst(hitEnd, hitWallKind);
       }
     } else {
       this.spawnProjectile(origin, _tmpDir, 44, w.colorHex, wDmg, true, 9.5, 1.35);
       this.shakeIntensity = Math.max(this.shakeIntensity, 0.11);
+    }
+  }
+
+  private damageRogueCourier(amount: number, hitPos: THREE.Vector3) {
+    const rc = this.rogueCourier;
+    if (!rc.active) return;
+    rc.hp -= amount;
+    this.hitmarkerTimer = 0.14;
+    this.hitmarkerKill = rc.hp <= 0;
+    this.audio.playHitmarker(rc.hp <= 0);
+    this.spawnBurst(hitPos, 0xf97316, 6);
+    if (rc.hp <= 0) {
+      this.spawnRing(rc.pos, 0xf97316, 9, 0.45);
+      this.audio.playExplosion(1.1);
+      rc.active = false;
+      rc.group.visible = false;
+      this.missionProgress = 1;
+      this.completeMission();
     }
   }
 
@@ -3855,34 +4248,65 @@ export class CombatAndVehicleSystem {
       this.firePrimary();
     }
 
-    // Update Weapon Viewmodel ADS blend, sway & recoil
+    // Update Weapon Viewmodel (FPS) vs Articulated Player Avatar (TPS)
+    this.lastWalkPos.copy(playerWalkPos);
+    const moveAmt = Math.hypot(moveForward, moveStrafe);
     if (!isPhotoMode && !this.activeVehicle) {
-      const targetAds = this.isAds && !this.isDead ? 1 : 0;
-      this.adsBlend = THREE.MathUtils.damp(this.adsBlend, targetAds, 14, delta);
+      if (!this.thirdPersonMode) {
+        const targetAds = this.isAds && !this.isDead ? 1 : 0;
+        this.adsBlend = THREE.MathUtils.damp(this.adsBlend, targetAds, 14, delta);
 
-      const moveAmt = Math.hypot(moveForward, moveStrafe);
-      const swayScale = 1 - this.adsBlend * 0.88;
-      this.swayTime += delta * (moveAmt > 0.05 ? 7.5 : 1.8);
-      this.recoilKick = THREE.MathUtils.damp(this.recoilKick, 0, 14, delta);
+        const swayScale = 1 - this.adsBlend * 0.88;
+        this.swayTime += delta * (moveAmt > 0.05 ? 7.5 : 1.8);
+        this.recoilKick = THREE.MathUtils.damp(this.recoilKick, 0, 14, delta);
 
-      const baseX = THREE.MathUtils.lerp(0.28, 0.0, this.adsBlend);
-      const baseY = THREE.MathUtils.lerp(-0.24, -0.145, this.adsBlend);
-      const baseZ = THREE.MathUtils.lerp(-0.48, -0.35, this.adsBlend);
+        const baseX = THREE.MathUtils.lerp(0.28, 0.0, this.adsBlend);
+        const baseY = THREE.MathUtils.lerp(-0.24, -0.145, this.adsBlend);
+        const baseZ = THREE.MathUtils.lerp(-0.48, -0.35, this.adsBlend);
 
-      this.weaponMount.position.set(
-        baseX + Math.sin(this.swayTime * 0.5) * (moveAmt > 0.05 ? 0.015 : 0.003) * swayScale,
-        baseY + Math.abs(Math.cos(this.swayTime)) * (moveAmt > 0.05 ? -0.014 : -0.003) * swayScale,
-        baseZ + this.recoilKick * THREE.MathUtils.lerp(1.0, 0.45, this.adsBlend)
-      );
-      this.weaponMount.rotation.x = this.recoilKick * THREE.MathUtils.lerp(0.65, 0.25, this.adsBlend);
-      // Hide physical 3D weapon when fully zoomed inside 4x Railgun Sniper scope overlay
-      this.weaponMount.visible = !(this.adsBlend > 0.65 && this.activeWeapon === 2);
+        this.weaponMount.position.set(
+          baseX + Math.sin(this.swayTime * 0.5) * (moveAmt > 0.05 ? 0.015 : 0.003) * swayScale,
+          baseY + Math.abs(Math.cos(this.swayTime)) * (moveAmt > 0.05 ? -0.014 : -0.003) * swayScale,
+          baseZ + this.recoilKick * THREE.MathUtils.lerp(1.0, 0.45, this.adsBlend)
+        );
+        this.weaponMount.rotation.x = this.recoilKick * THREE.MathUtils.lerp(0.65, 0.25, this.adsBlend);
+        this.weaponMount.visible = !(this.adsBlend > 0.65 && this.activeWeapon === 2);
+      } else {
+        this.weaponMount.visible = false;
+      }
 
       if (this.muzzleTimer > 0) {
         this.muzzleTimer -= delta;
         if (this.muzzleTimer <= 0) this.muzzleLight.visible = false;
       }
+    } else {
+      this.weaponMount.visible = false;
     }
+
+    // Update 3D Player Avatar for Third-Person Mode
+    this.camera.getWorldDirection(_camFwd);
+    const camYaw = Math.atan2(-_camFwd.x, -_camFwd.z);
+    const camPitch = Math.asin(THREE.MathUtils.clamp(_camFwd.y, -0.95, 0.95));
+    if (this.isAds || isFiringPrimary || moveAmt < 0.08) {
+      this.lastWalkYaw = camYaw;
+    } else {
+      const moveAngle = Math.atan2(-moveStrafe, moveForward);
+      this.lastWalkYaw = camYaw + moveAngle;
+    }
+    const surfHere = this.city.getSurfaceHeight(playerWalkPos.x, playerWalkPos.z, playerWalkPos.y - 1.7, 0.9);
+    const avatarGrounded = playerWalkPos.y - 1.7 <= surfHere + 0.16;
+    this.avatar.update(
+      !isPhotoMode && !this.activeVehicle && this.thirdPersonMode && !this.isDead,
+      delta,
+      playerWalkPos.x,
+      playerWalkPos.y - 1.7,
+      playerWalkPos.z,
+      this.lastWalkYaw,
+      camPitch,
+      moveAmt * (isBoosting ? 1.35 : 0.75),
+      avatarGrounded,
+      this.isAds || isFiringPrimary
+    );
 
     // Update Pilotable Vehicles & Driving Physics (dynamic city-wide recycling & cruising traffic!)
     let focusPos = playerWalkPos;
@@ -4104,7 +4528,7 @@ export class CombatAndVehicleSystem {
             this.spawnProjectile(_tmpVec2.clone(), _tmpDir, 44, 0x3b82f6, Math.round(11 * diff.enemyDmgMult), false, 0, 0.85);
           }
         } else if (v.cruiseSpeed > 0 && d > 7.5 && !combatLocked) {
-          // Lane-following civilian street traffic along 64m avenues + intersection turns
+          // Lane-following civilian street traffic along 64m avenues + traffic lights + intersection turns
           const axisPos = v.trafficAxis === 'z' ? v.pos.z : v.pos.x;
           const nearestInt = Math.round(axisPos / 64) * 64;
           if (v.turnCooldown <= 0 && Math.abs(axisPos - nearestInt) < 1.2 && Math.random() < 0.38) {
@@ -4126,9 +4550,14 @@ export class CombatAndVehicleSystem {
           while (dy < -Math.PI) dy += Math.PI * 2;
           v.yaw += THREE.MathUtils.clamp(dy, -4.5 * delta, 4.5 * delta);
 
-          v.pos.x += -Math.sin(v.yaw) * v.cruiseSpeed * delta;
-          v.pos.z += -Math.cos(v.yaw) * v.cruiseSpeed * delta;
-          rolledSpeed = v.cruiseSpeed;
+          const waitRedLight =
+            !v.flightMode &&
+            this.streetProps.shouldVehicleStop(v.pos.x, v.pos.z, v.trafficAxis, v.trafficDir);
+          if (!waitRedLight) {
+            v.pos.x += -Math.sin(v.yaw) * v.cruiseSpeed * delta;
+            v.pos.z += -Math.cos(v.yaw) * v.cruiseSpeed * delta;
+            rolledSpeed = v.cruiseSpeed;
+          }
           const hitWall = this.city.resolveCollision(v.pos, v.spec.radius, 1.9);
           if (hitWall) {
             v.trafficDir = v.trafficDir > 0 ? -1 : 1;
@@ -4155,6 +4584,25 @@ export class CombatAndVehicleSystem {
       v.group.position.set(v.pos.x, v.pos.y + hoverBob, v.pos.z);
       v.group.rotation.set(v.pitch, v.yaw, v.bank, 'YXZ');
     }
+
+    // Track travel distance & destructible prop ramming for active vehicle
+    if (!combatLocked && !this.isDead) {
+      if (this.activeVehicle) {
+        this.stats.distanceM += Math.abs(this.activeVehicle.speed) * delta;
+        const propRamHits = this.streetProps.checkVehicleImpact(
+          this.activeVehicle.pos,
+          this.activeVehicle.speed,
+          -Math.sin(this.activeVehicle.yaw),
+          -Math.cos(this.activeVehicle.yaw)
+        );
+        if (propRamHits.length > 0) this.handleStreetPropHits(propRamHits);
+      } else {
+        this.stats.distanceM += moveAmt * 5.4 * delta;
+      }
+    }
+
+    // Update functional Traffic Lights & Destructible Street Props
+    this.streetProps.update(combatLocked ? 0 : delta, focusPos, this.city);
 
     // Apply subtle screen shake offset
     if (this.shakeIntensity > 0.005 && !isPhotoMode) {
@@ -4521,6 +4969,25 @@ export class CombatAndVehicleSystem {
             hit = true;
           }
         }
+        if (!hit && this.rogueCourier.active) {
+          const rc = this.rogueCourier;
+          _tmpVec2.set(rc.pos.x, rc.pos.y + 0.9, rc.pos.z);
+          if (_tmpVec2.distanceToSquared(p.pos) < (p.splashRadius > 0 ? 3.2 : 2.25) ** 2) {
+            if (p.splashRadius > 0) {
+              this.applySplashDamage(p.pos, p.splashRadius, p.damage, p.colorHex, '#4ade80');
+            } else {
+              this.damageRogueCourier(p.damage, p.pos);
+            }
+            hit = true;
+          }
+        }
+        if (!hit) {
+          const pHits = this.streetProps.damageNear(p.pos.x, p.pos.y, p.pos.z, 1.35, p.damage, p.vel);
+          if (pHits.length > 0) {
+            this.handleStreetPropHits(pHits);
+            hit = true;
+          }
+        }
         if (!hit && p.pos.y <= 0.15) {
           if (p.splashRadius > 0) {
             this.applySplashDamage(p.pos, p.splashRadius, p.damage, p.colorHex, '#4ade80');
@@ -4645,11 +5112,52 @@ export class CombatAndVehicleSystem {
       }
     }
 
-    // === Mission Beacon, Briefcase Pickups & Wanted Evade Timer ===
+    // === Mission Beacon, Stunt Rings, Race Checkpoints, Rogue Courier, Gang Raid & Custom Pin ===
     if (this.missionBeacon.visible) {
       this.missionBeacon.rotation.y = elapsed * 0.85;
     }
+    if (this.pinBeacon.visible) {
+      this.pinBeacon.rotation.y = -elapsed * 1.1;
+      if (this.customPin && Math.hypot(focusPos.x - this.customPin.x, focusPos.z - this.customPin.z) < 8) {
+        this.clearCustomPin();
+      }
+    }
+    if (this.gangOutpost.active) {
+      this.gangOutpost.mesh.rotation.y = elapsed * 1.2;
+    }
+
+    // Update floating Stunt Rings
+    for (let i = 0; i < this.stuntRings.length; i++) {
+      const sr = this.stuntRings[i];
+      if (!sr.active) continue;
+      if (sr.cooldown > 0) sr.cooldown -= delta;
+      const distPlayer = Math.hypot(sr.pos.x - focusPos.x, sr.pos.z - focusPos.z);
+      if (distPlayer > 170) {
+        this.placeStuntRing(sr, focusPos, i + Math.floor(Math.random() * 6));
+        continue;
+      }
+      if (!combatLocked && !this.isDead && sr.cooldown <= 0 && sr.pos.distanceTo(focusPos) < (this.activeVehicle ? 4.8 : 3.2)) {
+        this.stuntsCompleted++;
+        this.addCash(300);
+        this.saveProgress();
+        this.audio.playCashChime();
+        this.spawnRing(sr.pos, 0xfacc15, 7, 0.45);
+        this.showToast('CINCIN STUNT +$300!', '#facc15', 2.4);
+        this.placeStuntRing(sr, focusPos, i + 2 + Math.floor(Math.random() * 5));
+      }
+    }
+
     if (!combatLocked && !this.isDead) {
+      if (this.missionTimerLeft > 0) {
+        this.missionTimerLeft -= delta;
+        if (this.missionTimerLeft <= 0) {
+          this.showToast('WAKTU MISI HABIS · Misi Baru Dimulai', '#f87171', 2.6);
+          const order: MissionKind[] = ['deliver', 'hunt', 'heist', 'race', 'chase', 'gang_raid'];
+          const next = order[(order.indexOf(this.missionKind) + 1) % order.length];
+          this.startMission(next, focusPos);
+        }
+      }
+
       if (this.missionKind === 'deliver' && this.activeVehicle) {
         const dWp = Math.hypot(focusPos.x - this.waypoint.x, focusPos.z - this.waypoint.z);
         if (dWp < 12) {
@@ -4667,7 +5175,7 @@ export class CombatAndVehicleSystem {
             bc.active = false;
             bc.mesh.visible = false;
             this.missionProgress++;
-            this.cash += 250;
+            this.addCash(250);
             this.audio.playCashChime();
             this.showToast(`Koper Diambil (${this.missionProgress}/${this.missionTarget}) +$250`, '#facc15', 2.0);
             if (this.missionProgress >= this.missionTarget) {
@@ -4680,6 +5188,57 @@ export class CombatAndVehicleSystem {
           this.waypoint.copy(firstActive);
           this.missionBeacon.position.set(firstActive.x, 0, firstActive.z);
           this.missionBeacon.visible = true;
+        }
+      } else if (this.missionKind === 'race') {
+        for (let i = 0; i < this.raceCheckpoints.length; i++) {
+          const rc = this.raceCheckpoints[i];
+          if (!rc.active) continue;
+          if (rc.pos.distanceTo(focusPos) < (this.activeVehicle ? 6.5 : 4.2)) {
+            rc.active = false;
+            rc.mesh.visible = false;
+            this.missionProgress++;
+            this.audio.playCashChime();
+            if (this.missionProgress >= this.missionTarget) {
+              this.completeMission();
+            } else {
+              const nextCp = this.raceCheckpoints[this.missionProgress];
+              nextCp.active = true;
+              nextCp.mesh.visible = true;
+              this.waypoint.copy(nextCp.pos);
+              this.missionBeacon.position.set(nextCp.pos.x, 0, nextCp.pos.z);
+              this.showToast(`Checkpoint ${this.missionProgress}/${this.missionTarget}!`, '#38bdf8', 1.6);
+            }
+            break;
+          }
+        }
+      } else if (this.missionKind === 'chase' && this.rogueCourier.active) {
+        const rc = this.rogueCourier;
+        rc.turnCd = Math.max(0, rc.turnCd - delta);
+        const axisPos = rc.axis === 'z' ? rc.pos.z : rc.pos.x;
+        const nearestInt = Math.round(axisPos / 64) * 64;
+        if (rc.turnCd <= 0 && Math.abs(axisPos - nearestInt) < 1.8 && Math.random() < 0.45) {
+          rc.axis = rc.axis === 'z' ? 'x' : 'z';
+          rc.dir = Math.random() < 0.5 ? 1 : -1;
+          const lane = rc.dir > 0 ? -4.2 : 4.2;
+          if (rc.axis === 'z') rc.pos.x = Math.round(rc.pos.x / 64) * 64 + lane;
+          else rc.pos.z = Math.round(rc.pos.z / 64) * 64 + lane;
+          rc.turnCd = 2.6;
+        }
+        rc.yaw = rc.axis === 'z' ? (rc.dir > 0 ? Math.PI : 0) : rc.dir > 0 ? -Math.PI / 2 : Math.PI / 2;
+        const speed = 22.5;
+        rc.pos.x += -Math.sin(rc.yaw) * speed * delta;
+        rc.pos.z += -Math.cos(rc.yaw) * speed * delta;
+        if (this.city.resolveCollision(rc.pos, 1.8, 1.9)) {
+          rc.dir = rc.dir > 0 ? -1 : 1;
+        }
+        rc.pos.y = this.city.getSurfaceHeight(rc.pos.x, rc.pos.z, rc.pos.y, 1.0) + 0.35;
+        rc.group.position.copy(rc.pos);
+        rc.group.rotation.set(0, rc.yaw, 0);
+        this.waypoint.copy(rc.pos);
+        // Player ramming rogue courier deals heavy damage!
+        if (this.activeVehicle && Math.abs(this.activeVehicle.speed) > 10 && rc.pos.distanceTo(this.activeVehicle.pos) < 4.2) {
+          this.damageRogueCourier(75, rc.pos);
+          this.activeVehicle.speed *= 0.65;
         }
       }
 
@@ -4782,6 +5341,17 @@ export class CombatAndVehicleSystem {
         kind: 'boss',
       });
     }
+    if (this.rogueCourier.active) {
+      out.push({
+        x: this.rogueCourier.pos.x,
+        z: this.rogueCourier.pos.z,
+        kind: 'courier',
+      });
+    }
+    for (const sr of this.stuntRings) {
+      if (!sr.active) continue;
+      out.push({ x: sr.pos.x, z: sr.pos.z, kind: 'stunt' });
+    }
     for (const orb of this.pickups) {
       if (!orb.active) continue;
       out.push({
@@ -4794,8 +5364,11 @@ export class CombatAndVehicleSystem {
       if (!bc.active) continue;
       out.push({ x: bc.pos.x, z: bc.pos.z, kind: 'briefcase' });
     }
-    if (this.missionKind === 'deliver' || this.missionKind === 'heist') {
+    if (this.missionKind !== 'hunt') {
       out.push({ x: this.waypoint.x, z: this.waypoint.z, kind: 'mission' });
+    }
+    if (this.customPin) {
+      out.push({ x: this.customPin.x, z: this.customPin.z, kind: 'pin' });
     }
   }
 
@@ -4818,8 +5391,9 @@ export class CombatAndVehicleSystem {
     }
 
     const v = this.activeVehicle;
-    const focusX = v ? v.pos.x : this.camera.position.x;
-    const focusZ = v ? v.pos.z : this.camera.position.z;
+    const focusX = v ? v.pos.x : this.lastWalkPos.x;
+    const focusZ = v ? v.pos.z : this.lastWalkPos.z;
+    const district = this.city.getDistrictAt(focusX, focusZ);
     const bossActive = !!(this.bossMech && this.bossMech.active);
     return {
       difficulty: this.difficulty,
@@ -4827,6 +5401,17 @@ export class CombatAndVehicleSystem {
       weaponLevels: [...this.weaponLevels] as [number, number, number, number],
       armorTier: this.armorTier,
       vehicleColorHex: this.garageColorHex,
+      thirdPersonMode: this.thirdPersonMode,
+      outfitId: this.outfitId,
+      helmetOn: this.helmetOn,
+      districtName: district.name,
+      districtColor: district.color,
+      customPin: this.customPin,
+      missionTimerLeft: Math.max(0, Math.ceil(this.missionTimerLeft)),
+      stats: {
+        ...this.stats,
+        distanceM: Math.round(this.stats.distanceM),
+      },
       hp: Math.round(this.hp),
       maxHp: this.maxHp,
       shield: Math.round(this.shield),
@@ -4883,6 +5468,8 @@ export class CombatAndVehicleSystem {
     this.audio.updateVehicleEngine(null, 0, false);
     this.camera.remove(this.weaponMount);
     this.pedestrians.dispose();
+    this.avatar.dispose();
+    this.streetProps.dispose();
     for (const v of this.vehicles) {
       v.group.parent?.remove(v.group);
     }
@@ -4901,6 +5488,11 @@ export class CombatAndVehicleSystem {
     for (const b of this.beams) b.mesh.parent?.remove(b.mesh);
     for (const pt of this.particles) pt.mesh.parent?.remove(pt.mesh);
     this.missionBeacon.parent?.remove(this.missionBeacon);
+    this.pinBeacon.parent?.remove(this.pinBeacon);
+    this.rogueCourier.group.parent?.remove(this.rogueCourier.group);
+    this.gangOutpost.mesh.parent?.remove(this.gangOutpost.mesh);
+    for (const sr of this.stuntRings) sr.mesh.parent?.remove(sr.mesh);
+    for (const rc of this.raceCheckpoints) rc.mesh.parent?.remove(rc.mesh);
     for (const bc of this.briefcases) bc.mesh.parent?.remove(bc.mesh);
     this.sharedGeos.forEach((g) => g.dispose());
     this.sharedMats.forEach((m) => m.dispose());

@@ -27,6 +27,7 @@ import {
   type WeaponId,
 } from '../engine/combatAndVehicles';
 import { RADIO_STATIONS, type RadioStationId } from '../engine/proceduralAudio';
+import { PLAYER_OUTFITS } from '../engine/playerAvatar';
 
 interface WeaponWheelProps {
   activeWeapon: WeaponId;
@@ -37,6 +38,8 @@ interface WeaponWheelProps {
   wantedStars: number;
   specialId: SpecialAbilityId;
   radioStation: RadioStationId;
+  outfitId: string;
+  helmetOn: boolean;
   onSelectWeapon: (id: WeaponId) => void;
   onUpgradeWeapon: (id: WeaponId) => void;
   onUpgradeArmorTier: () => void;
@@ -47,6 +50,8 @@ interface WeaponWheelProps {
   onBribePolice: () => void;
   onSelectSpecial: (id: SpecialAbilityId) => void;
   onSelectRadio: (id: RadioStationId) => void;
+  onSelectOutfit: (id: string) => void;
+  onToggleHelmet: () => void;
   onClose: () => void;
 }
 
@@ -63,6 +68,8 @@ export function WeaponWheel({
   wantedStars,
   specialId,
   radioStation,
+  outfitId,
+  helmetOn,
   onSelectWeapon,
   onUpgradeWeapon,
   onUpgradeArmorTier,
@@ -73,6 +80,8 @@ export function WeaponWheel({
   onBribePolice,
   onSelectSpecial,
   onSelectRadio,
+  onSelectOutfit,
+  onToggleHelmet,
   onClose,
 }: WeaponWheelProps) {
   const [tab, setTab] = useState<ShopTab>('senjata');
@@ -82,12 +91,12 @@ export function WeaponWheel({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-3"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-2.5 sm:p-4 safe-x"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg rounded-2xl border border-white/18 bg-[#090e18]/95 p-4 shadow-2xl text-slate-100 max-h-[88dvh] overflow-y-auto"
+        className="w-full max-w-lg rounded-2xl border border-white/18 bg-[#090e18]/95 p-3 sm:p-4 shadow-2xl text-slate-100 max-h-[calc(100dvh-1.5rem)] overflow-y-auto"
       >
         <div className="flex items-center justify-between pb-3 border-b border-white/12">
           <div>
@@ -311,7 +320,7 @@ export function WeaponWheel({
                 </span>
                 <span className="font-mono-tabular text-[11px] text-emerald-400">$150</span>
               </div>
-              <div className="grid grid-cols-6 gap-2">
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
                 {GARAGE_PAINT_OPTIONS.map((p) => {
                   const selected = vehicleColorHex === p.hex;
                   return (
@@ -324,6 +333,48 @@ export function WeaponWheel({
                         selected ? 'border-white scale-105' : 'border-white/20 hover:border-white/60'
                       }`}
                       style={{ backgroundColor: p.css }}
+                    >
+                      <span className="drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] text-white">
+                        {selected ? '✓' : ''}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Character Outfit & Helmet Switcher */}
+            <div className="rounded-xl bg-slate-900/75 border border-white/10 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold mb-2">
+                <span className="flex items-center gap-1.5 text-slate-200">
+                  <User className="w-3.5 h-3.5 text-cyan-300" />
+                  <span>Kostum &amp; Helm TPS</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={onToggleHelmet}
+                  className={`rounded-md px-2 py-1 text-[10px] font-semibold border cursor-pointer ${
+                    helmetOn
+                      ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                      : 'bg-slate-800 border-white/15 text-slate-300'
+                  }`}
+                >
+                  Helm: {helmetOn ? 'Pakai' : 'Lepas'}
+                </button>
+              </div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {PLAYER_OUTFITS.map((o) => {
+                  const selected = outfitId === o.id;
+                  return (
+                    <button
+                      key={o.id}
+                      type="button"
+                      onClick={() => onSelectOutfit(o.id)}
+                      title={o.name}
+                      className={`h-9 rounded-lg border-2 flex items-center justify-center text-[10px] font-bold cursor-pointer ${
+                        selected ? 'border-white scale-105' : 'border-white/20 hover:border-white/60'
+                      }`}
+                      style={{ backgroundColor: o.css }}
                     >
                       <span className="drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] text-white">
                         {selected ? '✓' : ''}

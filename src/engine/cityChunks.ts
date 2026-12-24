@@ -43,12 +43,21 @@ export interface WalkableSurface {
   rampYEnd?: number;
 }
 
+export type DistrictId = 'downtown' | 'park' | 'harbor';
+
+export const DISTRICT_INFO: Record<DistrictId, { name: string; color: string; mapTint: string }> = {
+  downtown: { name: 'Pusat Kota Neo', color: '#38bdf8', mapTint: 'rgba(148, 163, 184, 0.25)' },
+  park: { name: 'Taman Kota Hijau', color: '#4ade80', mapTint: 'rgba(34, 197, 94, 0.26)' },
+  harbor: { name: 'Dermaga & Industri', color: '#fb923c', mapTint: 'rgba(249, 115, 22, 0.24)' },
+};
+
 export interface RadarBuildingRect {
   minX: number;
   maxX: number;
   minZ: number;
   maxZ: number;
   archetype: number;
+  district?: DistrictId;
 }
 
 interface PropTransform {
@@ -813,6 +822,32 @@ export class InfiniteCityManager {
     }
   }
 
+  public getAllLoadedBuildingRects(out: RadarBuildingRect[]) {
+    out.length = 0;
+    for (const chunk of this.chunks.values()) {
+      for (let i = 0; i < chunk.radarRects.length; i++) {
+        out.push(chunk.radarRects[i]);
+      }
+    }
+  }
+
+  public static getDistrictAtChunk(cx: number, cz: number): DistrictId {
+    if ((cx === 0 && cz === 0) || (cx === 0 && cz === -1)) return 'downtown';
+    const zx = Math.floor((cx + 1) / 2);
+    const zz = Math.floor((cz + 1) / 2);
+    const h = hash2D(zx, zz, 4242);
+    if (h < 0.30) return 'park';
+    if (h < 0.58) return 'harbor';
+    return 'downtown';
+  }
+
+  public getDistrictAt(x: number, z: number): { id: DistrictId; name: string; color: string } {
+    const { cx, cz } = this.getChunkCoords(x, z);
+    const id = InfiniteCityManager.getDistrictAtChunk(cx, cz);
+    const info = DISTRICT_INFO[id];
+    return { id, name: info.name, color: info.color };
+  }
+
   public update(playerX: number, playerZ: number) {
     const cx = Math.floor((playerX + CHUNK_SIZE * 0.5) / CHUNK_SIZE);
     const cz = Math.floor((playerZ + CHUNK_SIZE * 0.5) / CHUNK_SIZE);
@@ -1254,6 +1289,7 @@ export class InfiniteCityManager {
 
     const seedVal = Math.floor(hash2D(cx, cz, 9001) * 0x7fffffff);
     const rng = mulberry32(seedVal);
+    const district = InfiniteCityManager.getDistrictAtChunk(cx, cz);
 
     const roadZBucket: THREE.BufferGeometry[] = [];
     const roadXBucket: THREE.BufferGeometry[] = [];
@@ -1504,12 +1540,103 @@ export class InfiniteCityManager {
         });
       }
 
+      // District-specific props & archetype weighting
+      if (district === 'park' && (q === 1 || q === 3)) {
+        // Open landscaped Central Park Plaza with extra trees, bushes & marble gazebo!
+        this.pushBox(marbleBucket, 15.5, 0.12, 15.5, qx, baseY + 0.06, qz);
+        this.pushChamferBox(trimBucket, 6.4, 0.35, 6.4, qx, baseY + 4.1, qz);
+        this.pushChamferBox(cyanBucket, 6.6, 0.12, 6.6, qx, baseY + 4.28, qz);
+        for (const sx of [-2.4, 2.4]) {
+          for (const sz of [-2.4, 2.4]) {
+            const pCol = this.sharedPool.unitCylinder12.clone();
+            pCol.scale(0.42, 4.0, 0.42);
+            pCol.translate(qx + sx, baseY + 2.0, qz + sz);
+            marbleBucket.push(pCol);
+            colliders.push(
+              this.acquireCollider(
+                worldOffsetX + qx + sx - 0.3,
+                worldOffsetX + qx + sx + 0.3,
+                worldOffsetZ + qz + sz - 0.3,
+                worldOffsetZ + qz + sz + 0.3,
+                baseY + 4.2,
+                baseY
+              )
+            );
+          }
+        }
+        for (const [tx, tz] of [[-5.6, -5.6], [5.6, -5.6], [-5.6, 5.6], [5.6, 5.6]]) {
+          trees.push({
+            x: worldOffsetX + qx + tx,
+            y: baseY + 0.12,
+            z: worldOffsetZ + qz + tz,
+            ry: rng() * Math.PI * 2,
+            sx: 1.05 + rng() * 0.35,
+            sy: 1.05 + rng() * 0.35,
+            sz: 1.05 + rng() * 0.35,
+          });
+          bushes.push({
+            x: worldOffsetX + qx + tx * 0.72,
+            y: baseY + 0.12,
+            z: worldOffsetZ + qz + tz * 0.72,
+            ry: rng() * Math.PI * 2,
+            sx: 1.0,
+            sy: 0.95,
+            sz: 1.0,
+          });
+        }
+        radarRects.push({
+          minX: worldOffsetX + qx - 8.0,
+          maxX: worldOffsetX + qx + 8.0,
+          minZ: worldOffsetZ + qz - 8.0,
+          maxZ: worldOffsetZ + qz + 8.0,
+          archetype: -1,
+          district,
+        });
+        continue;
+      }
+
+      if (district === 'harbor' && q === 3) {
+        // Cargo Yard: double stacked shipping containers & industrial drums!
+        for (const side of [-4.2, 4.2]) {
+          containers.push({
+            x: worldOffsetX + qx + side,
+            y: baseY,
+            z: worldOffsetZ + qz,
+            ry: Math.PI / 2,
+            sx: 1.15,
+            sy: 1.15,
+            sz: 1.15,
+          });
+          colliders.push(
+            this.acquireCollider(
+              worldOffsetX + qx + side - 3.4,
+              worldOffsetX + qx + side + 3.4,
+              worldOffsetZ + qz - 1.5,
+              worldOffsetZ + qz + 1.5,
+              baseY + 3.2,
+              baseY
+            )
+          );
+        }
+        drums.push({
+          x: worldOffsetX + qx,
+          y: baseY,
+          z: worldOffsetZ + qz + 4.8,
+          ry: 0,
+          sx: 1.1,
+          sy: 1.1,
+          sz: 1.1,
+        });
+      }
+
       // Deterministic 5-Archetype Selection (ensure rich city variety right around spawn)
       let archetype: number;
       if (cx === 0 && cz === 0) {
         archetype = q; // A, B, C, D immediately visible at spawn intersection!
       } else if (cx === 0 && cz === -1 && q === 2) {
         archetype = 4; // E Commercial Mall right down the avenue from spawn!
+      } else if (district === 'harbor') {
+        archetype = rng() < 0.65 ? 4 : 3;
       } else {
         archetype = Math.floor(rng() * 5);
       }
@@ -1978,7 +2105,7 @@ export class InfiniteCityManager {
       if (archetype !== 0) {
         colliders.push(this.acquireCollider(minX, maxX, minZ, maxZ, colHeight, 0));
       }
-      radarRects.push({ minX, maxX, minZ, maxZ, archetype });
+      radarRects.push({ minX, maxX, minZ, maxZ, archetype, district });
     }
 
     // === MULTI-LEVEL INFRASTRUCTURE: ELEVATED SKYWAYS (12m & 28m) ===

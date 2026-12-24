@@ -10,6 +10,7 @@ import {
   Eye,
   EyeOff,
   Flame,
+  MapPin,
   Moon,
   Move3d,
   Radio,
@@ -26,6 +27,7 @@ import { MiniMapRadar } from './components/MiniMapRadar';
 import { TacticalCompass } from './components/TacticalCompass';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import { WeaponWheel } from './components/WeaponWheel';
+import { WorldMapModal } from './components/WorldMapModal';
 import { TIME_PRESETS } from './engine/atmosphere';
 import { NeoMetropolisEngine, type TelemetrySnapshot } from './engine/cityEngine';
 import {
@@ -123,6 +125,20 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
     toastColor: '#facc15',
     lastHospitalFee: 0,
     timeScale: 1,
+    thirdPersonMode: false,
+    outfitId: 'neon_blue',
+    helmetOn: true,
+    districtName: 'Pusat Kota Neo',
+    districtColor: '#38bdf8',
+    customPin: null,
+    missionTimerLeft: 0,
+    stats: {
+      kills: 0,
+      totalCashEarned: 0,
+      vehiclesStolen: 0,
+      distanceM: 0,
+      highestWanted: 0,
+    },
   },
   radarBuildings: [],
   radarBlips: [],
@@ -131,7 +147,7 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
 function useDeviceMode() {
   const [device, setDevice] = useState(() => {
     if (typeof window === 'undefined') {
-      return { isTouch: false, isPhone: false, isLandscape: true };
+      return { isTouch: false, isPhone: false, isCompactHeight: false, isLandscape: true };
     }
     const isTouch =
       window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
@@ -140,6 +156,7 @@ function useDeviceMode() {
     return {
       isTouch,
       isPhone: w < 640 || Math.min(w, h) < 520,
+      isCompactHeight: h < 500,
       isLandscape: w > h,
     };
   });
@@ -153,6 +170,7 @@ function useDeviceMode() {
       setDevice({
         isTouch,
         isPhone: w < 640 || Math.min(w, h) < 520,
+        isCompactHeight: h < 500,
         isLandscape: w > h,
       });
     };
@@ -173,7 +191,7 @@ export default function App() {
   const lookPointerIdRef = useRef<number | null>(null);
   const lookLastPosRef = useRef({ x: 0, y: 0 });
 
-  const { isTouch, isPhone, isLandscape } = useDeviceMode();
+  const { isTouch, isPhone, isCompactHeight, isLandscape } = useDeviceMode();
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(() => ({
     ...INITIAL_TELEMETRY,
     qualityTier: detectDeviceProfile(),
@@ -185,21 +203,48 @@ export default function App() {
   const [hasEnteredOnce, setHasEnteredOnce] = useState(false);
   const [photoDockCollapsed, setPhotoDockCollapsed] = useState(false);
   const [wheelOpen, setWheelOpen] = useState(false);
+  const [mapOpen, setMapOpen] = useState(false);
 
   const photoModeRef = useRef(false);
 
   const openWeaponWheel = useCallback((open: boolean) => {
     setWheelOpen(open);
+    if (open) {
+      setMapOpen(false);
+      if (document.pointerLockElement) document.exitPointerLock?.();
+    }
+    engineRef.current?.setWeaponWheelSlowMo(open);
+  }, []);
+
+  const toggleMapModal = useCallback((open: boolean) => {
+    setMapOpen(open);
+    if (open) {
+      setWheelOpen(false);
+      if (document.pointerLockElement) document.exitPointerLock?.();
+    }
     engineRef.current?.setWeaponWheelSlowMo(open);
   }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.code === 'Tab' && !photoModeRef.current) {
         e.preventDefault();
         openWeaponWheel(true);
+      } else if (e.code === 'KeyM' && !e.repeat && !photoModeRef.current) {
+        e.preventDefault();
+        setMapOpen((prev) => {
+          const next = !prev;
+          if (next) {
+            setWheelOpen(false);
+            if (document.pointerLockElement) document.exitPointerLock?.();
+          }
+          engineRef.current?.setWeaponWheelSlowMo(next);
+          return next;
+        });
       } else if (e.code === 'Escape') {
         openWeaponWheel(false);
+        toggleMapModal(false);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -213,7 +258,7 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [openWeaponWheel]);
+  }, [openWeaponWheel, toggleMapModal]);
 
   const togglePhotoMode = useCallback(() => {
     const engine = engineRef.current;
@@ -342,14 +387,37 @@ export default function App() {
   };
 
   const activeProfile = QUALITY_PROFILES[qualityTier];
-  const joystickSize = isPhone ? (isLandscape ? 88 : 104) : 122;
-  const mapWidth = isPhone ? (isLandscape ? 124 : 138) : 196;
-  const mapHeight = isPhone ? (isLandscape ? 74 : 84) : 118;
+  const joystickSize = isPhone
+    ? isCompactHeight
+      ? 84
+      : isLandscape
+        ? 92
+        : 100
+    : isTouch
+      ? 112
+      : 122;
+  const mapWidth = isPhone
+    ? isCompactHeight
+      ? 108
+      : 122
+    : isTouch
+      ? 156
+      : 196;
+  const mapHeight = isPhone
+    ? isCompactHeight
+      ? 64
+      : 74
+    : isTouch
+      ? 92
+      : 118;
   const hpPct = Math.max(0, Math.min(100, (combat.hp / combat.maxHp) * 100));
   const shieldPct = Math.max(0, Math.min(100, (combat.shield / combat.maxShield) * 100));
   const specialCfg = SPECIAL_ABILITY_CONFIGS[combat.specialId];
   const activeRadio = RADIO_STATIONS[telemetry.radioStation] ?? RADIO_STATIONS[0];
-  const hasWaypoint = combat.mission.kind === 'deliver' || combat.mission.kind === 'heist';
+  const hasWaypoint = combat.mission.kind !== 'hunt';
+  const radarWaypoint =
+    combat.customPin ??
+    (hasWaypoint ? { x: combat.mission.waypointX, z: combat.mission.waypointZ } : null);
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#04070d]">
@@ -502,46 +570,63 @@ export default function App() {
 
       {/* Top HUD: Info + Mission Objective (Left/Center) + Cash / 5 Wanted Stars / Quick Actions (Right) */}
       {!hudHidden && (
-        <header className="pointer-events-none fixed top-0 left-0 right-0 z-20 safe-top safe-x flex items-start justify-between gap-2">
-          {/* Top-Left: Compact Telemetry + Mobile Minimap */}
-          <div className="pointer-events-auto flex flex-col items-start gap-1.5">
-            {!telemetry.isPhotoMode && isPhone && (
-              <MiniMapRadar
-                px={telemetry.x}
-                pz={telemetry.z}
-                yaw={telemetry.yaw}
-                buildings={telemetry.radarBuildings}
-                blips={telemetry.radarBlips}
-                width={mapWidth}
-                height={mapHeight}
-                hpPct={hpPct}
-                shieldPct={shieldPct}
-                specialPct={combat.specialEnergy}
-                wantedStars={combat.wantedStars}
-                wantedEvading={combat.wantedEvading}
-                waypoint={
-                  hasWaypoint
-                    ? { x: combat.mission.waypointX, z: combat.mission.waypointZ }
-                    : null
-                }
-              />
-            )}
-            <div className="min-w-0 rounded-lg bg-[#080d18]/82 border border-white/12 px-2.5 py-1.5 sm:px-3.5 sm:py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
-              <div className="font-display text-xs sm:text-sm font-semibold tracking-wide text-slate-100 truncate">
-                {isPhone ? 'Neo-Metropolis' : 'Infinite Neo-Metropolis'}
+        <header className="pointer-events-none fixed top-0 left-0 right-0 z-20 safe-top safe-x flex items-start justify-between gap-2 max-w-full">
+          {/* Top-Left: Compact Telemetry + Touch Minimap (HP & Tablet) */}
+          <div
+            className={`pointer-events-auto flex min-w-0 ${
+              isTouch && isCompactHeight
+                ? 'flex-row items-start gap-1.5 max-w-[56vw]'
+                : 'flex-col items-start gap-1.5 max-w-[48vw] sm:max-w-[270px] md:max-w-[290px]'
+            }`}
+          >
+            {!telemetry.isPhotoMode && isTouch && (
+              <div className="shrink-0">
+                <MiniMapRadar
+                  px={telemetry.x}
+                  pz={telemetry.z}
+                  yaw={telemetry.yaw}
+                  buildings={telemetry.radarBuildings}
+                  blips={telemetry.radarBlips}
+                  width={mapWidth}
+                  height={mapHeight}
+                  hpPct={hpPct}
+                  shieldPct={shieldPct}
+                  specialPct={combat.specialEnergy}
+                  wantedStars={combat.wantedStars}
+                  wantedEvading={combat.wantedEvading}
+                  waypoint={radarWaypoint}
+                  onClickMap={() => toggleMapModal(true)}
+                />
               </div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] sm:text-xs text-slate-300 font-mono-tabular">
+            )}
+            <div className="min-w-0 max-w-full rounded-lg bg-[#080d18]/82 border border-white/12 px-2 py-1 sm:px-3 sm:py-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
+                <span className="font-display text-[11px] sm:text-sm font-semibold tracking-wide text-slate-100 truncate">
+                  {isPhone || isTouch ? 'Neo-Metropolis' : 'Infinite Neo-Metropolis'}
+                </span>
+                <span
+                  className="rounded bg-slate-900/90 border border-white/10 px-1.5 py-0.5 text-[9px] sm:text-[10px] font-semibold truncate max-w-[118px] sm:max-w-[150px]"
+                  style={{ color: combat.districtColor }}
+                >
+                  {combat.districtName}
+                </span>
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[9px] sm:text-xs text-slate-300 font-mono-tabular">
                 <span className="inline-flex items-center gap-1 text-amber-200">
                   {telemetry.isNight ? (
-                    <Moon className="w-3 h-3 text-cyan-300" />
+                    <Moon className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-cyan-300" />
                   ) : (
-                    <Sun className="w-3 h-3 text-amber-300" />
+                    <Sun className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-amber-300" />
                   )}
                   {telemetry.timeLabel}
                 </span>
-                <span className="text-slate-600">·</span>
-                <span>({telemetry.cx},{telemetry.cz})</span>
-                {!isPhone && (
+                {!isCompactHeight && (
+                  <>
+                    <span className="text-slate-600">·</span>
+                    <span>({telemetry.cx},{telemetry.cz})</span>
+                  </>
+                )}
+                {!isPhone && !isTouch && (
                   <>
                     <span className="text-slate-600">·</span>
                     <span>{activeProfile.shortLabel}</span>
@@ -560,50 +645,59 @@ export default function App() {
                 <span className="text-cyan-300">{telemetry.fps} FPS</span>
               </div>
               {combat.streak > 0 && (
-                <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300">
-                  <Flame className="w-3.5 h-3.5" />
+                <div className="mt-0.5 inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-semibold text-amber-300">
+                  <Flame className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
                   <span>{combat.streak} Eliminasi</span>
                 </div>
               )}
               {combat.spawnProtectionLeft > 0 && isExploring && !telemetry.isPhotoMode && !combat.isDead && (
-                <div className="mt-1 inline-flex items-center gap-1 rounded bg-cyan-500/20 border border-cyan-400/50 px-1.5 py-0.5 text-[10px] font-mono-tabular font-semibold text-cyan-200 ml-1.5">
-                  <Shield className="w-3 h-3" />
+                <div className="mt-0.5 inline-flex items-center gap-1 rounded bg-cyan-500/20 border border-cyan-400/50 px-1.5 py-0.5 text-[9px] sm:text-[10px] font-mono-tabular font-semibold text-cyan-200 ml-1">
+                  <Shield className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
                   <span>Aman {combat.spawnProtectionLeft.toFixed(1)}s</span>
                 </div>
               )}
             </div>
           </div>
 
-          {/* Top-Center: Active Mission Objective + Compass */}
+          {/* Top-Center: Active Mission Objective + Compass (Tablet/Desktop) */}
           {!telemetry.isPhotoMode && (
-            <div className="hidden md:flex flex-col items-center gap-1 pt-0.5 pointer-events-auto">
-              <TacticalCompass yaw={telemetry.yaw} />
+            <div className="hidden md:flex flex-1 min-w-0 flex-col items-center gap-1 pt-0.5 pointer-events-auto max-w-[360px]">
+              {!isCompactHeight && <TacticalCompass yaw={telemetry.yaw} />}
               {!combat.isDead && (
                 <button
                   type="button"
                   onClick={() => engineRef.current?.cycleMission()}
                   title="Ganti Kontrak Misi (G)"
-                  className="flex items-center gap-2 rounded-md bg-[#0a0f1c]/88 border border-fuchsia-400/45 px-3 py-1 text-[11px] text-slate-100 hover:bg-[#161f38] cursor-pointer"
+                  className="max-w-full flex items-center gap-1.5 rounded-md bg-[#0a0f1c]/88 border border-fuchsia-400/45 px-2.5 py-1 text-[11px] text-slate-100 hover:bg-[#161f38] cursor-pointer"
                 >
-                  <span className="font-semibold text-fuchsia-300">{combat.mission.title}</span>
-                  <span className="font-mono-tabular text-slate-300">
+                  <span className="font-semibold text-fuchsia-300 truncate">{combat.mission.title}</span>
+                  <span className="font-mono-tabular text-slate-300 shrink-0">
                     {combat.mission.progress}/{combat.mission.target}
                   </span>
                   {hasWaypoint && (
-                    <span className="font-mono-tabular text-fuchsia-200">
+                    <span className="font-mono-tabular text-fuchsia-200 shrink-0">
                       {combat.mission.distanceM}m
                     </span>
                   )}
-                  <span className="font-mono-tabular text-emerald-400 font-semibold">
+                  {combat.missionTimerLeft > 0 && (
+                    <span
+                      className={`font-mono-tabular font-bold shrink-0 ${
+                        combat.missionTimerLeft <= 10 ? 'text-red-400' : 'text-amber-300'
+                      }`}
+                    >
+                      {Math.ceil(combat.missionTimerLeft)}d
+                    </span>
+                  )}
+                  <span className="font-mono-tabular text-emerald-400 font-semibold shrink-0">
                     +${combat.mission.reward.toLocaleString()}
                   </span>
                 </button>
               )}
               {!combat.isDead && combat.bossName && combat.bossMaxHp > 0 && (
-                <div className="w-60 rounded-md bg-[#1a090c]/92 border border-red-500/75 px-2.5 py-1 shadow-lg">
-                  <div className="flex items-center justify-between text-[10px] font-bold tracking-wide text-red-200">
-                    <span>{combat.bossName}</span>
-                    <span className="font-mono-tabular">{combat.bossHp}/{combat.bossMaxHp}</span>
+                <div className="w-56 max-w-full rounded-md bg-[#1a090c]/92 border border-red-500/75 px-2.5 py-1 shadow-lg">
+                  <div className="flex items-center justify-between gap-2 text-[10px] font-bold tracking-wide text-red-200">
+                    <span className="truncate">{combat.bossName}</span>
+                    <span className="font-mono-tabular shrink-0">{combat.bossHp}/{combat.bossMaxHp}</span>
                   </div>
                   <div className="mt-1 h-1.5 w-full rounded-full bg-red-950 overflow-hidden">
                     <div
@@ -617,19 +711,35 @@ export default function App() {
           )}
 
           {/* Top-Right: Cash ($), 5 Wanted Stars & Quick Actions */}
-          <div className="pointer-events-auto flex flex-col items-end gap-1.5 shrink-0">
-            <div className="flex items-center gap-1.5">
+          <div className="pointer-events-auto flex flex-col items-end gap-1 shrink-0 max-w-[48vw] sm:max-w-none">
+            <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-1.5">
               {!telemetry.isPhotoMode && (
-                <button
-                  type="button"
-                  onClick={() => openWeaponWheel(!wheelOpen)}
-                  title="Senjata & Toko (Tab)"
-                  aria-label="Senjata dan Toko"
-                  className="min-h-[38px] flex items-center gap-1.5 rounded-lg bg-[#080d18]/85 border border-emerald-400/45 px-2.5 text-xs font-semibold text-emerald-300 hover:bg-[#0f1c2e] cursor-pointer"
-                >
-                  <ShoppingBag className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Senjata</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => toggleMapModal(!mapOpen)}
+                    title="Peta Kota & Statistik (M)"
+                    aria-label="Peta Kota"
+                    className={`min-h-[34px] min-w-[34px] sm:min-h-[38px] flex items-center justify-center gap-1.5 rounded-lg border px-2 sm:px-2.5 text-xs font-semibold cursor-pointer ${
+                      mapOpen
+                        ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                        : 'bg-[#080d18]/85 border-cyan-400/45 text-cyan-200 hover:bg-[#0f1c2e]'
+                    }`}
+                  >
+                    <MapPin className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden md:inline">Peta</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openWeaponWheel(!wheelOpen)}
+                    title="Senjata & Toko (Tab)"
+                    aria-label="Senjata dan Toko"
+                    className="min-h-[34px] min-w-[34px] sm:min-h-[38px] flex items-center justify-center gap-1.5 rounded-lg bg-[#080d18]/85 border border-emerald-400/45 px-2 sm:px-2.5 text-xs font-semibold text-emerald-300 hover:bg-[#0f1c2e] cursor-pointer"
+                  >
+                    <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden md:inline">Senjata</span>
+                  </button>
+                </>
               )}
 
               {activeVehSpec && !telemetry.isPhotoMode && (
@@ -637,25 +747,26 @@ export default function App() {
                   type="button"
                   onClick={() => engineRef.current?.cycleRadioStation()}
                   title="Ganti Radio (R)"
-                  className="min-h-[38px] flex items-center gap-1 rounded-lg bg-[#080d18]/85 border px-2.5 text-[11px] font-semibold cursor-pointer"
+                  aria-label="Ganti Radio"
+                  className="min-h-[34px] min-w-[34px] sm:min-h-[38px] flex items-center justify-center gap-1 rounded-lg bg-[#080d18]/85 border px-2 sm:px-2.5 text-[11px] font-semibold cursor-pointer"
                   style={{ borderColor: activeRadio.color, color: activeRadio.color }}
                 >
-                  <Radio className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">{activeRadio.name}</span>
+                  <Radio className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden lg:inline">{activeRadio.name}</span>
                 </button>
               )}
 
               <button
                 type="button"
                 onClick={handleToggleMute}
-                title="Audio (M)"
+                title="Audio (N)"
                 aria-label={telemetry.isMuted ? 'Nyalakan Audio' : 'Bisukan Audio'}
-                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg bg-[#080d18]/82 border border-white/14 px-2 text-xs text-slate-200 hover:bg-[#0f172a] cursor-pointer"
+                className="min-h-[34px] min-w-[34px] sm:min-h-[38px] sm:min-w-[38px] flex items-center justify-center rounded-lg bg-[#080d18]/82 border border-white/14 px-1.5 sm:px-2 text-xs text-slate-200 hover:bg-[#0f172a] cursor-pointer"
               >
                 {telemetry.isMuted ? (
-                  <VolumeX className="w-4 h-4 text-slate-400" />
+                  <VolumeX className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400" />
                 ) : (
-                  <Volume2 className="w-4 h-4 text-cyan-400" />
+                  <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cyan-400" />
                 )}
               </button>
 
@@ -663,14 +774,14 @@ export default function App() {
                 type="button"
                 onClick={togglePhotoMode}
                 aria-label="Photo Mode"
-                className={`min-h-[38px] min-w-[38px] flex items-center justify-center gap-1.5 rounded-lg border px-2 sm:px-2.5 text-xs font-medium cursor-pointer ${
+                className={`min-h-[34px] min-w-[34px] sm:min-h-[38px] sm:min-w-[38px] flex items-center justify-center gap-1.5 rounded-lg border px-2 sm:px-2.5 text-xs font-medium cursor-pointer ${
                   telemetry.isPhotoMode
                     ? 'bg-cyan-500 text-slate-950 border-cyan-400'
                     : 'bg-[#080d18]/82 text-slate-100 border-white/14 hover:bg-[#0f172a]'
                 }`}
               >
-                <Camera className="w-4 h-4" />
-                <span className="hidden sm:inline">{telemetry.isPhotoMode ? 'Keluar' : 'Foto'}</span>
+                <Camera className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                <span className="hidden md:inline">{telemetry.isPhotoMode ? 'Keluar' : 'Foto'}</span>
               </button>
 
               <button
@@ -678,16 +789,16 @@ export default function App() {
                 onClick={toggleHud}
                 title="Sembunyikan HUD (H)"
                 aria-label="Sembunyikan HUD"
-                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg bg-[#080d18]/82 border border-white/14 px-2 text-xs text-slate-200 hover:bg-[#0f172a] cursor-pointer"
+                className="min-h-[34px] min-w-[34px] sm:min-h-[38px] sm:min-w-[38px] flex items-center justify-center rounded-lg bg-[#080d18]/82 border border-white/14 px-1.5 sm:px-2 text-xs text-slate-200 hover:bg-[#0f172a] cursor-pointer"
               >
-                <EyeOff className="w-4 h-4" />
+                <EyeOff className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </button>
             </div>
 
             {/* Cash Counter ($) & 5 Wanted Stars */}
             {!telemetry.isPhotoMode && (
               <div className="mt-0.5 flex flex-col items-end pr-0.5">
-                <div className="rounded bg-black/45 px-1.5 py-0.5 font-display font-bold text-base sm:text-2xl leading-none tracking-tight text-[#4ade80] drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)] font-mono-tabular">
+                <div className="rounded bg-black/45 px-1.5 py-0.5 font-display font-bold text-sm sm:text-xl md:text-2xl leading-none tracking-tight text-[#4ade80] drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)] font-mono-tabular">
                   ${combat.cash.toLocaleString()}
                 </div>
                 <div
@@ -704,7 +815,7 @@ export default function App() {
                     return (
                       <Star
                         key={starIdx}
-                        className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${
+                        className={`w-3 h-3 sm:w-4 sm:h-4 ${
                           lit
                             ? combat.wantedEvading
                               ? 'text-cyan-300 fill-cyan-300'
@@ -721,7 +832,7 @@ export default function App() {
                   )}
                 </div>
                 {combat.wantedEvading && combat.wantedStars > 0 && (
-                  <div className="mt-0.5 w-24 h-1 rounded-full bg-slate-900/90 overflow-hidden">
+                  <div className="mt-0.5 w-20 sm:w-24 h-1 rounded-full bg-slate-900/90 overflow-hidden">
                     <div
                       className="h-full bg-cyan-400 transition-all duration-150"
                       style={{ width: `${Math.round(combat.wantedEvadePct * 100)}%` }}
@@ -734,14 +845,64 @@ export default function App() {
         </header>
       )}
 
+      {/* Mobile Compact Mission & Boss Strip (visible on < md so phones never miss mission info) */}
+      {!hudHidden && !telemetry.isPhotoMode && !combat.isDead && (
+        <div
+          className={`pointer-events-none fixed left-1/2 -translate-x-1/2 z-20 flex md:hidden flex-col items-center gap-1 max-w-[92vw] ${
+            isCompactHeight ? 'top-[86px]' : 'top-[144px] sm:top-[162px]'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => engineRef.current?.cycleMission()}
+            className="pointer-events-auto max-w-full flex items-center gap-1.5 rounded-md bg-[#0a0f1c]/82 border border-fuchsia-400/40 px-2.5 py-0.5 text-[10px] text-slate-100 cursor-pointer"
+          >
+            <span className="font-semibold text-fuchsia-300 truncate max-w-[140px]">
+              {combat.mission.title}
+            </span>
+            <span className="font-mono-tabular text-slate-300 shrink-0">
+              {combat.mission.progress}/{combat.mission.target}
+            </span>
+            {hasWaypoint && (
+              <span className="font-mono-tabular text-fuchsia-200 shrink-0">
+                {combat.mission.distanceM}m
+              </span>
+            )}
+            {combat.missionTimerLeft > 0 && (
+              <span
+                className={`font-mono-tabular font-bold shrink-0 ${
+                  combat.missionTimerLeft <= 10 ? 'text-red-400' : 'text-amber-300'
+                }`}
+              >
+                {Math.ceil(combat.missionTimerLeft)}d
+              </span>
+            )}
+          </button>
+          {combat.bossName && combat.bossMaxHp > 0 && (
+            <div className="w-44 max-w-full rounded bg-[#1a090c]/90 border border-red-500/75 px-2 py-0.5">
+              <div className="flex items-center justify-between gap-1 text-[9px] font-bold text-red-200">
+                <span className="truncate">{combat.bossName}</span>
+                <span className="font-mono-tabular shrink-0">{combat.bossHp}</span>
+              </div>
+              <div className="mt-0.5 h-1 w-full rounded-full bg-red-950 overflow-hidden">
+                <div
+                  className="h-full bg-red-500"
+                  style={{ width: `${Math.max(0, Math.min(100, (combat.bossHp / combat.bossMaxHp) * 100))}%` }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Event Toast Banner (MISSION PASSED, STUNT JUMP, WANTED, SPECIAL) */}
       {!hudHidden && !telemetry.isPhotoMode && combat.toastText && (
         <div
           aria-live="polite"
-          className="pointer-events-none fixed top-24 sm:top-28 left-1/2 -translate-x-1/2 z-[25]"
+          className="pointer-events-none fixed top-24 sm:top-28 left-1/2 -translate-x-1/2 z-[25] max-w-[92vw]"
         >
           <div
-            className="rounded-lg bg-[#080d18]/92 border-2 px-4 py-1.5 font-display text-sm sm:text-base font-bold tracking-wide shadow-2xl whitespace-nowrap"
+            className="rounded-lg bg-[#080d18]/92 border-2 px-3 sm:px-4 py-1.5 font-display text-xs sm:text-base font-bold tracking-wide shadow-2xl text-center whitespace-normal break-words"
             style={{ borderColor: combat.toastColor, color: combat.toastColor }}
           >
             {combat.toastText}
@@ -749,9 +910,9 @@ export default function App() {
         </div>
       )}
 
-      {/* Desktop Bottom-Left Minimap + Stacked Bars + Special Toggle */}
-      {!hudHidden && !isPhone && !telemetry.isPhotoMode && (
-        <div className="pointer-events-none fixed bottom-12 left-4 z-20 flex flex-col items-start gap-1.5">
+      {/* Desktop Bottom-Left Minimap + Stacked Bars + Special Toggle (never overlaps Touch UI) */}
+      {!hudHidden && !isTouch && !telemetry.isPhotoMode && (
+        <div className="pointer-events-none fixed bottom-14 left-4 z-20 flex flex-col items-start gap-1.5">
           <div className="pointer-events-auto flex items-center gap-1.5">
             <button
               type="button"
@@ -774,6 +935,20 @@ export default function App() {
             >
               Z · {specialCfg.charName}
             </button>
+            {!combat.activeVehicle && (
+              <button
+                type="button"
+                onClick={() => engineRef.current?.toggleCameraPerspective()}
+                title="Ganti Kamera FPS / TPS (V)"
+                className={`rounded-md border px-2 py-1 text-[10px] font-mono-tabular cursor-pointer ${
+                  combat.thirdPersonMode
+                    ? 'bg-cyan-500/25 border-cyan-400/60 text-cyan-200'
+                    : 'bg-[#080d18]/86 border-white/15 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                V · {combat.thirdPersonMode ? 'TPS' : 'FPS'}
+              </button>
+            )}
           </div>
           <MiniMapRadar
             px={telemetry.x}
@@ -788,11 +963,8 @@ export default function App() {
             specialPct={combat.specialEnergy}
             wantedStars={combat.wantedStars}
             wantedEvading={combat.wantedEvading}
-            waypoint={
-              hasWaypoint
-                ? { x: combat.mission.waypointX, z: combat.mission.waypointZ }
-                : null
-            }
+            waypoint={radarWaypoint}
+            onClickMap={() => toggleMapModal(true)}
           />
         </div>
       )}
@@ -808,6 +980,8 @@ export default function App() {
           wantedStars={combat.wantedStars}
           specialId={combat.specialId}
           radioStation={telemetry.radioStation}
+          outfitId={combat.outfitId}
+          helmetOn={combat.helmetOn}
           onSelectWeapon={(id) => engineRef.current?.setWeapon(id)}
           onUpgradeWeapon={(id) => engineRef.current?.upgradeWeapon(id)}
           onUpgradeArmorTier={() => engineRef.current?.upgradeArmorTier()}
@@ -818,7 +992,33 @@ export default function App() {
           onBribePolice={() => engineRef.current?.bribePolice()}
           onSelectSpecial={(id: SpecialAbilityId) => engineRef.current?.setSpecialId(id)}
           onSelectRadio={(id: RadioStationId) => engineRef.current?.setRadioStation(id)}
+          onSelectOutfit={(id) => engineRef.current?.setOutfit(id)}
+          onToggleHelmet={() => engineRef.current?.toggleHelmet()}
           onClose={() => openWeaponWheel(false)}
+        />
+      )}
+
+      {/* Full-Screen City World Map & Career Stats Modal */}
+      {mapOpen && !telemetry.isPhotoMode && !combat.isDead && (
+        <WorldMapModal
+          px={telemetry.x}
+          pz={telemetry.z}
+          yaw={telemetry.yaw}
+          districtName={combat.districtName}
+          districtColor={combat.districtColor}
+          buildings={telemetry.radarBuildings}
+          blips={telemetry.radarBlips}
+          missionWaypoint={
+            hasWaypoint ? { x: combat.mission.waypointX, z: combat.mission.waypointZ } : null
+          }
+          missionTitle={combat.mission.title}
+          customPin={combat.customPin}
+          stats={combat.stats}
+          missionsCompleted={combat.missionsCompleted}
+          stuntsCompleted={combat.stuntsCompleted}
+          onSetCustomPin={(x, z) => engineRef.current?.setCustomPin(x, z)}
+          onClearCustomPin={() => engineRef.current?.clearCustomPin()}
+          onClose={() => toggleMapModal(false)}
         />
       )}
 
@@ -829,23 +1029,27 @@ export default function App() {
         !combat.isDead &&
         !combat.activeVehicle &&
         combat.nearbyVehicleName && (
-          <div className="fixed bottom-32 sm:bottom-28 left-1/2 -translate-x-1/2 z-20">
+          <div
+            className={`fixed left-1/2 -translate-x-1/2 z-20 max-w-[90vw] ${
+              isTouch ? (isCompactHeight ? 'bottom-32' : 'bottom-40') : 'bottom-24'
+            }`}
+          >
             <button
               type="button"
               onClick={() => engineRef.current?.toggleVehicle()}
-              className="flex items-center gap-2 rounded-xl bg-[#071324]/88 border border-cyan-400/60 px-4 py-2 text-xs sm:text-sm font-semibold text-cyan-200 shadow-lg hover:bg-cyan-500/20 cursor-pointer whitespace-nowrap"
+              className="max-w-full flex items-center gap-2 rounded-xl bg-[#071324]/88 border border-cyan-400/60 px-3.5 py-2 text-xs sm:text-sm font-semibold text-cyan-200 shadow-lg hover:bg-cyan-500/20 cursor-pointer"
             >
-              <Car className="w-4 h-4 text-cyan-300" />
-              <span>
+              <Car className="w-4 h-4 text-cyan-300 shrink-0" />
+              <span className="truncate">
                 {isTouch ? 'Ketuk Curi:' : 'Tekan F Curi:'} {combat.nearbyVehicleName}
               </span>
             </button>
           </div>
         )}
 
-      {/* Survival HUD (Vehicle Cockpit OR On-Foot 4-Weapon Bar) */}
-      {!hudHidden && isExploring && !telemetry.isPhotoMode && !combat.isDead && !isPhone && (
-        <div className="pointer-events-none fixed bottom-12 right-5 z-20 w-64">
+      {/* Desktop Survival HUD (Vehicle Cockpit OR On-Foot 4-Weapon Bar; hidden on Touch tablets/phones) */}
+      {!hudHidden && isExploring && !telemetry.isPhotoMode && !combat.isDead && !isTouch && (
+        <div className="pointer-events-none fixed bottom-14 right-4 z-20 w-64 max-w-[calc(100vw-2rem)]">
           <div className="pointer-events-auto rounded-xl bg-[#070d19]/84 border border-white/14 p-2.5 shadow-xl">
             <div className="flex items-center justify-between text-[10px] font-mono-tabular text-slate-300 mb-1.5">
               <span className="text-emerald-300">HP {combat.hp}</span>
@@ -926,9 +1130,9 @@ export default function App() {
 
       {/* Dramatic Respawn Screen when HP === 0 */}
       {combat.isDead && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#190508]/80 p-4">
-          <div className="max-w-md w-full rounded-xl bg-[#0a0b10]/92 border-y-4 border-red-600 p-7 text-center shadow-2xl">
-            <h2 className="font-display text-5xl sm:text-6xl font-black tracking-widest text-[#ef4444] drop-shadow-[0_4px_18px_rgba(239,68,68,0.55)]">
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#190508]/80 p-3 sm:p-4">
+          <div className="max-w-md w-full max-h-[calc(100dvh-1.5rem)] overflow-y-auto rounded-xl bg-[#0a0b10]/92 border-y-4 border-red-600 p-5 sm:p-7 text-center shadow-2xl">
+            <h2 className="font-display text-4xl sm:text-6xl font-black tracking-widest text-[#ef4444] drop-shadow-[0_4px_18px_rgba(239,68,68,0.55)]">
               WASTED
             </h2>
             <p className="mt-3 text-xs sm:text-sm text-slate-300 font-mono-tabular">
@@ -950,11 +1154,11 @@ export default function App() {
       {!hudHidden && !isExploring && !telemetry.isPhotoMode && !combat.isDead && (
         <div
           onClick={isTouch ? handleStartExplore : undefined}
-          className="fixed inset-0 z-10 flex items-center justify-center p-4 pointer-events-none"
+          className="fixed inset-0 z-10 flex items-center justify-center p-3 sm:p-4 pointer-events-none"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="pointer-events-auto max-w-md w-full rounded-2xl bg-[#070c17]/90 border border-white/14 p-5 sm:p-6 text-center shadow-2xl"
+            className="pointer-events-auto max-w-md w-full max-h-[calc(100dvh-1.5rem)] overflow-y-auto rounded-2xl bg-[#070c17]/90 border border-white/14 p-4 sm:p-6 text-center shadow-2xl"
           >
             <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-white">
               Infinite Neo-Metropolis
@@ -1009,22 +1213,22 @@ export default function App() {
 
       {/* Ergonomic Touch Controls (HP & Tablet Portrait/Landscape) */}
       {showTouchControls && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 safe-bottom safe-x flex items-end justify-between pb-2 sm:pb-4">
+        <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 safe-bottom safe-x flex items-end justify-between gap-2 pb-2 sm:pb-3">
           {/* Bottom-Left: 360 Analog Joystick */}
-          <div className="pointer-events-auto">
+          <div className="pointer-events-auto shrink-0">
             <VirtualJoystick onMove={handleJoystickMove} size={joystickSize} />
           </div>
 
-          {/* Bottom-Right: Fire, Skill/Weapon, Enter/Exit Vehicle & Jump/Brake */}
-          <div className="pointer-events-auto flex flex-col items-end gap-2">
-            {/* Upper Row: Vehicle Enter/Exit & Weapon Switch */}
-            <div className="flex items-center gap-2">
+          {/* Bottom-Right: Wrapped Upper Utility Pills + Lower Primary Action Cluster */}
+          <div className="pointer-events-auto flex flex-col items-end gap-1.5 min-w-0 max-w-[calc(100vw-124px)] sm:max-w-[calc(100vw-164px)]">
+            {/* Upper Row: Vehicle Enter/Exit & Weapon Switch (flex-wrap prevents horizontal clipping) */}
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
               {!telemetry.isPhotoMode && (
                 <button
                   type="button"
                   onPointerDown={() => engineRef.current?.toggleSpecial()}
                   aria-label="Aktifkan Special Ability"
-                  className={`touch-none-strict min-h-[42px] px-3 rounded-full border text-[11px] font-semibold flex items-center gap-1 ${
+                  className={`touch-none-strict min-h-[38px] sm:min-h-[42px] px-2.5 sm:px-3 rounded-full border text-[10px] sm:text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap ${
                     combat.specialActive
                       ? 'text-slate-950 border-transparent'
                       : 'bg-[#1a1506]/75 border-amber-300/60 text-amber-200'
@@ -1040,9 +1244,9 @@ export default function App() {
                   type="button"
                   onPointerDown={() => engineRef.current?.toggleVehicle()}
                   aria-label={combat.activeVehicle ? 'Turun Kendaraan' : 'Curi Kendaraan'}
-                  className="touch-none-strict min-h-[42px] px-3 rounded-full bg-[#081528]/65 border border-cyan-400/65 text-cyan-200 flex items-center gap-1 text-[11px] font-semibold"
+                  className="touch-none-strict min-h-[38px] sm:min-h-[42px] px-2.5 sm:px-3 rounded-full bg-[#081528]/65 border border-cyan-400/65 text-cyan-200 flex items-center gap-1 text-[10px] sm:text-[11px] font-semibold whitespace-nowrap"
                 >
-                  <Car className="w-4 h-4" />
+                  <Car className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                   <span>{combat.activeVehicle ? 'Turun' : 'Curi'}</span>
                 </button>
               )}
@@ -1052,7 +1256,7 @@ export default function App() {
                   type="button"
                   onPointerDown={() => engineRef.current?.toggleAds()}
                   aria-label="Bidik Scope"
-                  className={`touch-none-strict min-h-[42px] px-3 rounded-full border text-[11px] font-semibold flex items-center gap-1 ${
+                  className={`touch-none-strict min-h-[38px] sm:min-h-[42px] px-2.5 sm:px-3 rounded-full border text-[10px] sm:text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap ${
                     combat.isAds
                       ? 'bg-red-500/80 border-red-300 text-white'
                       : 'bg-[#080d18]/65 border-amber-300/60 text-amber-200'
@@ -1064,15 +1268,29 @@ export default function App() {
               )}
 
               {!telemetry.isPhotoMode && !combat.activeVehicle && (
-                <button
-                  type="button"
-                  onPointerDown={() => engineRef.current?.cycleWeapon()}
-                  aria-label="Ganti Senjata"
-                  className="touch-none-strict min-h-[42px] px-3 rounded-full bg-[#080d18]/60 border border-white/25 text-slate-100 text-[11px] font-semibold"
-                  style={{ borderColor: WEAPONS[combat.weaponId].color }}
-                >
-                  {combat.weaponId + 1}: {WEAPONS[combat.weaponId].shortName}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onPointerDown={() => engineRef.current?.toggleCameraPerspective()}
+                    aria-label="Ganti Kamera FPS atau TPS"
+                    className={`touch-none-strict min-h-[38px] sm:min-h-[42px] px-2.5 rounded-full border text-[10px] sm:text-[11px] font-semibold whitespace-nowrap ${
+                      combat.thirdPersonMode
+                        ? 'bg-cyan-500/25 border-cyan-400/70 text-cyan-200'
+                        : 'bg-[#080d18]/65 border-white/25 text-slate-200'
+                    }`}
+                  >
+                    {combat.thirdPersonMode ? 'TPS' : 'FPS'}
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={() => engineRef.current?.cycleWeapon()}
+                    aria-label="Ganti Senjata"
+                    className="touch-none-strict min-h-[38px] sm:min-h-[42px] px-2.5 sm:px-3 rounded-full bg-[#080d18]/60 border border-white/25 text-slate-100 text-[10px] sm:text-[11px] font-semibold whitespace-nowrap"
+                    style={{ borderColor: WEAPONS[combat.weaponId].color }}
+                  >
+                    {combat.weaponId + 1}: {WEAPONS[combat.weaponId].shortName}
+                  </button>
+                </>
               )}
 
               {!telemetry.isPhotoMode && combat.activeVehicle && (
@@ -1081,7 +1299,7 @@ export default function App() {
                     type="button"
                     onPointerDown={() => engineRef.current?.toggleVehicleFlight()}
                     aria-label="Mode Terbang atau Darat"
-                    className={`touch-none-strict min-h-[42px] px-3 rounded-full border text-[11px] font-semibold ${
+                    className={`touch-none-strict min-h-[38px] sm:min-h-[42px] px-2.5 sm:px-3 rounded-full border text-[10px] sm:text-[11px] font-semibold whitespace-nowrap ${
                       combat.vehicleFlightMode
                         ? 'bg-cyan-500/25 border-cyan-400/70 text-cyan-200'
                         : 'bg-[#1a1608]/75 border-amber-400/70 text-amber-200'
@@ -1093,7 +1311,7 @@ export default function App() {
                     type="button"
                     onPointerDown={() => engineRef.current?.triggerSecondary()}
                     aria-label="Skill Kendaraan"
-                    className="touch-none-strict min-h-[42px] px-3 rounded-full bg-[#1f1306]/65 border border-amber-400/70 text-amber-200 flex items-center gap-1 text-[11px] font-semibold"
+                    className="touch-none-strict min-h-[38px] sm:min-h-[42px] px-2.5 sm:px-3 rounded-full bg-[#1f1306]/65 border border-amber-400/70 text-amber-200 flex items-center gap-1 text-[10px] sm:text-[11px] font-semibold whitespace-nowrap"
                   >
                     <Zap className="w-3.5 h-3.5" />
                     <span>Skill</span>
@@ -1162,7 +1380,9 @@ export default function App() {
                     type="button"
                     onPointerDown={() => engineRef.current?.triggerJump()}
                     aria-label="Lompat"
-                    className="touch-none-strict w-13 h-13 sm:w-14 sm:h-14 rounded-full bg-[#080d18]/55 border border-cyan-400/50 text-cyan-200 flex flex-col items-center justify-center text-[10px] font-semibold"
+                    className={`touch-none-strict rounded-full bg-[#080d18]/55 border border-cyan-400/50 text-cyan-200 flex flex-col items-center justify-center text-[10px] font-semibold ${
+                      isCompactHeight ? 'w-11 h-11' : 'w-13 h-13 sm:w-14 sm:h-14'
+                    }`}
                   >
                     <ArrowUp className="w-4 h-4" />
                     <span>Lompat</span>
@@ -1175,7 +1395,9 @@ export default function App() {
                   onPointerCancel={() => engineRef.current?.setTouchFire(false)}
                   onPointerLeave={() => engineRef.current?.setTouchFire(false)}
                   aria-label="Tembak"
-                  className="touch-none-strict w-16 h-16 sm:w-18 sm:h-18 rounded-full bg-[#2a0b12]/65 border-2 border-red-400/80 active:bg-red-500/45 text-red-100 flex flex-col items-center justify-center text-[11px] font-bold shadow-lg"
+                  className={`touch-none-strict rounded-full bg-[#2a0b12]/65 border-2 border-red-400/80 active:bg-red-500/45 text-red-100 flex flex-col items-center justify-center text-[11px] font-bold shadow-lg ${
+                    isCompactHeight ? 'w-14 h-14' : 'w-16 h-16 sm:w-18 sm:h-18'
+                  }`}
                 >
                   <Crosshair className="w-5 h-5" />
                   <span>Tembak</span>
@@ -1189,29 +1411,33 @@ export default function App() {
       {/* Desktop Keyboard Guide Bar */}
       {!hudHidden && !isTouch && !telemetry.isPhotoMode && (
         <div className="pointer-events-none fixed bottom-2.5 left-1/2 -translate-x-1/2 z-20 max-w-[96vw]">
-          <div className="rounded-lg bg-[#080d18]/86 border border-white/10 px-3 py-1 text-[11px] text-slate-300 whitespace-nowrap overflow-x-auto">
+          <div className="rounded-lg bg-[#080d18]/86 border border-white/10 px-3 py-1 text-[11px] text-slate-300 flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-center">
             <span>WASD</span>
-            <span className="mx-1.5 text-slate-600">·</span>
+            <span className="text-slate-600">·</span>
             <span className="text-amber-300">F Curi</span>
             {combat.activeVehicle && (
               <>
-                <span className="mx-1.5 text-slate-600">·</span>
+                <span className="text-slate-600">·</span>
                 <span className="text-cyan-300">B {combat.vehicleFlightMode ? 'Darat' : 'Terbang'}</span>
               </>
             )}
-            <span className="mx-1.5 text-slate-600">·</span>
+            <span className="text-slate-600">·</span>
+            <span className="text-cyan-200">V {combat.thirdPersonMode ? 'FPS' : 'TPS'}</span>
+            <span className="text-slate-600">·</span>
+            <span className="text-cyan-300">M Peta</span>
+            <span className="text-slate-600">·</span>
             <span className="text-emerald-300">Tab Senjata</span>
-            <span className="mx-1.5 text-slate-600">·</span>
+            <span className="text-slate-600">·</span>
             <span className="text-sky-300">Q Special</span>
-            <span className="mx-1.5 text-slate-600">·</span>
+            <span className="text-slate-600">·</span>
             <span className="text-amber-200">Z Karakter</span>
-            <span className="mx-1.5 text-slate-600">·</span>
+            <span className="text-slate-600">·</span>
             <span className="text-fuchsia-300">G Misi</span>
-            <span className="mx-1.5 text-slate-600">·</span>
+            <span className="text-slate-600">·</span>
             <span className="text-pink-300">R Radio</span>
-            <span className="mx-1.5 text-slate-600">·</span>
+            <span className="text-slate-600">·</span>
             <span className="text-red-300">Klik Tembak</span>
-            <span className="mx-1.5 text-slate-600">·</span>
+            <span className="text-slate-600">·</span>
             <span className="text-cyan-300">P Foto</span>
           </div>
         </div>
@@ -1244,7 +1470,7 @@ export default function App() {
           </div>
 
           {!photoDockCollapsed && (
-            <div className="max-h-[52dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl bg-[#070c17]/92 border border-white/12 p-3.5 sm:p-4 shadow-2xl">
+            <div className="max-h-[60dvh] sm:max-h-[68dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl bg-[#070c17]/92 border border-white/12 p-3 sm:p-4 shadow-2xl">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-3 border-b border-white/10">
                 <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                   <span className="text-xs font-medium text-slate-400 mr-1">Profil:</span>

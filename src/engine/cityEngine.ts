@@ -411,7 +411,7 @@ export class NeoMetropolisEngine {
       this.onPhotoModeShortcut();
     } else if (e.code === 'KeyH' && !e.repeat) {
       this.onHideHudShortcut();
-    } else if (e.code === 'KeyM' && !e.repeat) {
+    } else if (e.code === 'KeyN' && !e.repeat) {
       this.toggleMute();
     } else if (e.code === 'KeyF' && !e.repeat && !this.isPhotoMode) {
       this.syncToggleVehicle();
@@ -434,6 +434,8 @@ export class NeoMetropolisEngine {
       this.cycleMission();
     } else if (e.code === 'KeyB' && !e.repeat && !this.isPhotoMode) {
       this.toggleVehicleFlight();
+    } else if (e.code === 'KeyV' && !e.repeat && !this.isPhotoMode) {
+      this.toggleCameraPerspective();
     } else if (e.code === 'Tab') {
       e.preventDefault();
       if (!this.isPhotoMode) this.setWeaponWheelSlowMo(true);
@@ -871,6 +873,36 @@ export class NeoMetropolisEngine {
     this.emitTelemetry();
   }
 
+  public toggleCameraPerspective() {
+    this.audio.init();
+    this.combat.toggleCameraPerspective();
+    this.emitTelemetry();
+  }
+
+  public setOutfit(outfitId: string) {
+    this.audio.init();
+    this.combat.setOutfit(outfitId);
+    this.emitTelemetry();
+  }
+
+  public toggleHelmet() {
+    this.audio.init();
+    this.combat.toggleHelmet();
+    this.emitTelemetry();
+  }
+
+  public setCustomPin(x: number, z: number) {
+    this.audio.init();
+    this.combat.setCustomPin(x, z);
+    this.emitTelemetry();
+  }
+
+  public clearCustomPin() {
+    this.audio.init();
+    this.combat.clearCustomPin();
+    this.emitTelemetry();
+  }
+
   public setPhotoMode(enabled: boolean, enableFreeCam = true) {
     if (this.isPhotoMode === enabled) return;
     this.isPhotoMode = enabled;
@@ -1063,7 +1095,24 @@ export class NeoMetropolisEngine {
       this.bobTimer = 0;
     }
 
-    this.camera.position.set(this.walkPos.x, this.walkPos.y + bobOffsetY, this.walkPos.z);
+    if (this.combat.isThirdPerson()) {
+      // Over-the-shoulder TPS camera offset with building collision pull-in
+      this.camera.getWorldDirection(this.forwardVec);
+      this.rightVec.crossVectors(this.forwardVec, this.camera.up).normalize();
+      const tpsDist = this.combat.getIsAds() ? 2.15 : 3.75;
+      const shoulderR = this.combat.getIsAds() ? 0.58 : 0.45;
+      this.camera.position
+        .set(this.walkPos.x, this.walkPos.y + 0.18 + bobOffsetY * 0.4, this.walkPos.z)
+        .addScaledVector(this.forwardVec, -tpsDist)
+        .addScaledVector(this.rightVec, shoulderR);
+      this.camera.position.y = Math.max(
+        this.city.getSurfaceHeight(this.camera.position.x, this.camera.position.z, this.camera.position.y, 0.9) + 0.55,
+        this.camera.position.y
+      );
+      this.city.resolveCollision(this.camera.position, 0.42, 0.6);
+    } else {
+      this.camera.position.set(this.walkPos.x, this.walkPos.y + bobOffsetY, this.walkPos.z);
+    }
   }
 
   private updateFreeCam(delta: number) {
@@ -1108,10 +1157,10 @@ export class NeoMetropolisEngine {
   }
 
   private emitTelemetry() {
-    const activePos = this.camera.position;
+    const activePos = this.combat.isInVehicle() || this.isPhotoMode ? this.camera.position : this.walkPos;
     const { cx, cz } = this.city.getChunkCoords(activePos.x, activePos.z);
     this.lookEuler.setFromQuaternion(this.camera.quaternion, 'YXZ');
-    this.city.getNearbyBuildingRects(activePos.x, activePos.z, this.radarBuildingsBuf);
+    this.combat.getAllLoadedBuildingRects(this.radarBuildingsBuf);
     this.combat.getRadarBlips(this.radarBlipsBuf);
 
     this.onTelemetry({
