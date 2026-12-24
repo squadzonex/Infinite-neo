@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Bomb,
   Camera,
   Car,
   ChevronDown,
@@ -10,6 +11,7 @@ import {
   Eye,
   EyeOff,
   Flame,
+  Hand,
   MapPin,
   Moon,
   Move3d,
@@ -37,6 +39,7 @@ import {
   VEHICLE_SPECS,
   WEAPONS,
   type DifficultyId,
+  type GrenadeType,
   type SpecialAbilityId,
   type WeaponId,
 } from './engine/combatAndVehicles';
@@ -75,6 +78,10 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
   combat: {
     weaponId: 0,
     weaponLevels: [1, 1, 1, 1],
+    activeGrenade: 'frag',
+    fragCount: 4,
+    empCount: 2,
+    meleeReady: 1,
     armorTier: 0,
     vehicleColorHex: 0xe6a600,
     hp: 100,
@@ -132,6 +139,15 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
     districtColor: '#38bdf8',
     customPin: null,
     missionTimerLeft: 0,
+    rankLevel: 1,
+    rankTitle: 'Pendatang Kota',
+    rankColor: '#94a3b8',
+    rankXp: 0,
+    nextRankXp: 200,
+    ownedProperties: [],
+    passiveIncomePerCycle: 0,
+    passiveIncomeTimerPct: 0,
+    savedVehicles: [],
     stats: {
       kills: 0,
       totalCashEarned: 0,
@@ -644,6 +660,16 @@ export default function App() {
                 <span className="text-slate-600">·</span>
                 <span className="text-cyan-300">{telemetry.fps} FPS</span>
               </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[9px] sm:text-[10px] font-mono-tabular">
+                <span className="font-bold" style={{ color: combat.rankColor }}>
+                  Lv.{combat.rankLevel} {combat.rankTitle}
+                </span>
+                {combat.passiveIncomePerCycle > 0 && (
+                  <span className="text-emerald-400 font-semibold">
+                    +${combat.passiveIncomePerCycle}/20d
+                  </span>
+                )}
+              </div>
               {combat.streak > 0 && (
                 <div className="mt-0.5 inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-semibold text-amber-300">
                   <Flame className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
@@ -974,6 +1000,8 @@ export default function App() {
         <WeaponWheel
           activeWeapon={combat.weaponId}
           weaponLevels={combat.weaponLevels}
+          fragCount={combat.fragCount}
+          empCount={combat.empCount}
           armorTier={combat.armorTier}
           vehicleColorHex={combat.vehicleColorHex}
           cash={combat.cash}
@@ -982,11 +1010,22 @@ export default function App() {
           radioStation={telemetry.radioStation}
           outfitId={combat.outfitId}
           helmetOn={combat.helmetOn}
+          rankLevel={combat.rankLevel}
+          rankTitle={combat.rankTitle}
+          rankColor={combat.rankColor}
+          ownedProperties={combat.ownedProperties}
+          passiveIncomePerCycle={combat.passiveIncomePerCycle}
+          savedVehicles={combat.savedVehicles}
           onSelectWeapon={(id) => engineRef.current?.setWeapon(id)}
           onUpgradeWeapon={(id) => engineRef.current?.upgradeWeapon(id)}
+          onBuyGrenade={(kind: GrenadeType) => engineRef.current?.buyGrenade(kind)}
           onUpgradeArmorTier={() => engineRef.current?.upgradeArmorTier()}
           onBuyVehicleColor={(hex) => engineRef.current?.buyVehicleColor(hex)}
           onDeliverVehicle={(classId) => engineRef.current?.deliverVehicle(classId)}
+          onSaveCurrentVehicle={() => engineRef.current?.saveCurrentVehicle()}
+          onSummonSavedVehicle={(slotIndex) => engineRef.current?.summonSavedVehicle(slotIndex)}
+          onDeleteSavedVehicle={(slotIndex) => engineRef.current?.deleteSavedVehicle(slotIndex)}
+          onBuyProperty={(id) => engineRef.current?.buyProperty(id)}
           onBuyArmor={() => engineRef.current?.buyArmor()}
           onBuyMedkit={() => engineRef.current?.buyMedkit()}
           onBribePolice={() => engineRef.current?.bribePolice()}
@@ -1016,6 +1055,13 @@ export default function App() {
           stats={combat.stats}
           missionsCompleted={combat.missionsCompleted}
           stuntsCompleted={combat.stuntsCompleted}
+          rankLevel={combat.rankLevel}
+          rankTitle={combat.rankTitle}
+          rankColor={combat.rankColor}
+          rankXp={combat.rankXp}
+          nextRankXp={combat.nextRankXp}
+          ownedPropertiesCount={combat.ownedProperties.length}
+          passiveIncomePerCycle={combat.passiveIncomePerCycle}
           onSetCustomPin={(x, z) => engineRef.current?.setCustomPin(x, z)}
           onClearCustomPin={() => engineRef.current?.clearCustomPin()}
           onClose={() => toggleMapModal(false)}
@@ -1091,25 +1137,61 @@ export default function App() {
                 </div>
               </div>
             ) : (
-              <div className="pt-1.5 border-t border-white/10 grid grid-cols-4 gap-1">
-                {WEAPONS.map((w) => {
-                  const active = combat.weaponId === w.id;
-                  return (
-                    <button
-                      key={w.id}
-                      type="button"
-                      onClick={() => engineRef.current?.setWeapon(w.id as WeaponId)}
-                      className={`rounded-md px-1 py-1 text-[10px] font-semibold border transition-colors cursor-pointer truncate ${
-                        active
-                          ? 'bg-slate-800 text-white border-white/40'
-                          : 'bg-slate-900/60 text-slate-400 border-transparent hover:text-slate-200'
-                      }`}
-                      style={active ? { borderColor: w.color, color: w.color } : undefined}
-                    >
-                      {w.id + 1} {w.shortName}
-                    </button>
-                  );
-                })}
+              <div className="pt-1.5 border-t border-white/10 space-y-1.5">
+                <div className="grid grid-cols-4 gap-1">
+                  {WEAPONS.map((w) => {
+                    const active = combat.weaponId === w.id;
+                    return (
+                      <button
+                        key={w.id}
+                        type="button"
+                        onClick={() => engineRef.current?.setWeapon(w.id as WeaponId)}
+                        className={`rounded-md px-1 py-1 text-[10px] font-semibold border transition-colors cursor-pointer truncate ${
+                          active
+                            ? 'bg-slate-800 text-white border-white/40'
+                            : 'bg-slate-900/60 text-slate-400 border-transparent hover:text-slate-200'
+                        }`}
+                        style={active ? { borderColor: w.color, color: w.color } : undefined}
+                      >
+                        {w.id + 1} {w.shortName}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-1.5 text-[10px] font-mono-tabular">
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.throwGrenade()}
+                    title="Lempar Granat (E)"
+                    className={`flex-1 rounded-md border px-2 py-1 flex items-center justify-center gap-1 cursor-pointer ${
+                      combat.activeGrenade === 'frag'
+                        ? 'bg-orange-500/15 border-orange-400/50 text-orange-200'
+                        : 'bg-cyan-500/15 border-cyan-400/50 text-cyan-200'
+                    }`}
+                  >
+                    <Bomb className="w-3 h-3 shrink-0" />
+                    <span>
+                      E · {combat.activeGrenade === 'frag' ? `Frag ${combat.fragCount}` : `EMP ${combat.empCount}`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.cycleGrenadeType()}
+                    title="Ganti Frag / EMP (T)"
+                    className="rounded-md bg-slate-900/80 border border-white/15 px-1.5 py-1 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                  >
+                    T
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.triggerMelee()}
+                    title="Pukulan Jarak Dekat (X)"
+                    className="rounded-md bg-amber-500/15 border border-amber-400/50 px-2 py-1 text-amber-200 hover:bg-amber-500/25 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Hand className="w-3 h-3 shrink-0" />
+                    <span>X</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -1271,6 +1353,38 @@ export default function App() {
                 <>
                   <button
                     type="button"
+                    onPointerDown={() => engineRef.current?.triggerMelee()}
+                    aria-label="Pukul Jarak Dekat"
+                    className="touch-none-strict min-h-[38px] sm:min-h-[42px] px-2.5 rounded-full bg-[#1f1606]/70 border border-amber-400/65 text-amber-200 flex items-center gap-1 text-[10px] sm:text-[11px] font-semibold whitespace-nowrap"
+                  >
+                    <Hand className="w-3.5 h-3.5" />
+                    <span>Pukul</span>
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={() => engineRef.current?.throwGrenade()}
+                    aria-label="Lempar Granat"
+                    className={`touch-none-strict min-h-[38px] sm:min-h-[42px] px-2.5 rounded-full border flex items-center gap-1 text-[10px] sm:text-[11px] font-semibold whitespace-nowrap ${
+                      combat.activeGrenade === 'frag'
+                        ? 'bg-[#261106]/75 border-orange-400/70 text-orange-200'
+                        : 'bg-[#071e2b]/75 border-cyan-400/70 text-cyan-200'
+                    }`}
+                  >
+                    <Bomb className="w-3.5 h-3.5" />
+                    <span>
+                      {combat.activeGrenade === 'frag' ? `Frag ${combat.fragCount}` : `EMP ${combat.empCount}`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={() => engineRef.current?.cycleGrenadeType()}
+                    aria-label="Ganti Tipe Granat"
+                    className="touch-none-strict min-h-[38px] sm:min-h-[42px] px-2 rounded-full bg-[#080d18]/70 border border-white/25 text-slate-200 text-[10px] font-semibold whitespace-nowrap"
+                  >
+                    {combat.activeGrenade === 'frag' ? '→EMP' : '→Frag'}
+                  </button>
+                  <button
+                    type="button"
                     onPointerDown={() => engineRef.current?.toggleCameraPerspective()}
                     aria-label="Ganti Kamera FPS atau TPS"
                     className={`touch-none-strict min-h-[38px] sm:min-h-[42px] px-2.5 rounded-full border text-[10px] sm:text-[11px] font-semibold whitespace-nowrap ${
@@ -1421,6 +1535,12 @@ export default function App() {
                 <span className="text-cyan-300">B {combat.vehicleFlightMode ? 'Darat' : 'Terbang'}</span>
               </>
             )}
+            <span className="text-slate-600">·</span>
+            <span className="text-orange-300">E Granat</span>
+            <span className="text-slate-600">·</span>
+            <span className="text-cyan-300">T Tipe</span>
+            <span className="text-slate-600">·</span>
+            <span className="text-amber-300">X Pukul</span>
             <span className="text-slate-600">·</span>
             <span className="text-cyan-200">V {combat.thirdPersonMode ? 'FPS' : 'TPS'}</span>
             <span className="text-slate-600">·</span>

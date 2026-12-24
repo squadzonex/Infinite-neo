@@ -1,27 +1,36 @@
 import { useState } from 'react';
 import {
   ArrowUpCircle,
+  Bomb,
+  Building2,
   Car,
   Heart,
   Paintbrush,
   Radio,
+  Save,
   Shield,
   ShieldOff,
   Sparkles,
+  Trash2,
   User,
   Wrench,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   ARMOR_TIER_BONUSES,
   ARMOR_TIER_COSTS,
+  CITY_PROPERTIES,
   GARAGE_PAINT_OPTIONS,
+  GRENADE_COSTS,
   SPECIAL_ABILITY_CONFIGS,
   SPECIAL_ORDER,
   VEHICLE_DELIVERY_COSTS,
   VEHICLE_SPECS,
   WEAPONS,
   WEAPON_UPGRADE_COSTS,
+  type GrenadeType,
+  type SavedVehicleSlot,
   type SpecialAbilityId,
   type VehicleClassId,
   type WeaponId,
@@ -32,6 +41,8 @@ import { PLAYER_OUTFITS } from '../engine/playerAvatar';
 interface WeaponWheelProps {
   activeWeapon: WeaponId;
   weaponLevels: [number, number, number, number];
+  fragCount: number;
+  empCount: number;
   armorTier: number;
   vehicleColorHex: number;
   cash: number;
@@ -40,11 +51,22 @@ interface WeaponWheelProps {
   radioStation: RadioStationId;
   outfitId: string;
   helmetOn: boolean;
+  rankLevel: number;
+  rankTitle: string;
+  rankColor: string;
+  ownedProperties: string[];
+  passiveIncomePerCycle: number;
+  savedVehicles: SavedVehicleSlot[];
   onSelectWeapon: (id: WeaponId) => void;
   onUpgradeWeapon: (id: WeaponId) => void;
+  onBuyGrenade: (kind: GrenadeType) => void;
   onUpgradeArmorTier: () => void;
   onBuyVehicleColor: (hex: number) => void;
   onDeliverVehicle: (classId: VehicleClassId) => void;
+  onSaveCurrentVehicle: () => void;
+  onSummonSavedVehicle: (slotIndex: number) => void;
+  onDeleteSavedVehicle: (slotIndex: number) => void;
+  onBuyProperty: (id: string) => void;
   onBuyArmor: () => void;
   onBuyMedkit: () => void;
   onBribePolice: () => void;
@@ -55,13 +77,15 @@ interface WeaponWheelProps {
   onClose: () => void;
 }
 
-type ShopTab = 'senjata' | 'kendaraan' | 'garasi';
+type ShopTab = 'senjata' | 'kendaraan' | 'garasi' | 'properti';
 
 const DELIVER_ORDER: VehicleClassId[] = ['sedan', 'buggy', 'bike', 'interceptor', 'striker', 'tank'];
 
 export function WeaponWheel({
   activeWeapon,
   weaponLevels,
+  fragCount,
+  empCount,
   armorTier,
   vehicleColorHex,
   cash,
@@ -70,11 +94,22 @@ export function WeaponWheel({
   radioStation,
   outfitId,
   helmetOn,
+  rankLevel,
+  rankTitle,
+  rankColor,
+  ownedProperties,
+  passiveIncomePerCycle,
+  savedVehicles,
   onSelectWeapon,
   onUpgradeWeapon,
+  onBuyGrenade,
   onUpgradeArmorTier,
   onBuyVehicleColor,
   onDeliverVehicle,
+  onSaveCurrentVehicle,
+  onSummonSavedVehicle,
+  onDeleteSavedVehicle,
+  onBuyProperty,
   onBuyArmor,
   onBuyMedkit,
   onBribePolice,
@@ -98,56 +133,69 @@ export function WeaponWheel({
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-lg rounded-2xl border border-white/18 bg-[#090e18]/95 p-3 sm:p-4 shadow-2xl text-slate-100 max-h-[calc(100dvh-1.5rem)] overflow-y-auto"
       >
-        <div className="flex items-center justify-between pb-3 border-b border-white/12">
-          <div>
-            <h2 className="font-display text-base font-bold tracking-wide text-white">
-              Senjata, Kendaraan &amp; Garasi
+        <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/12">
+          <div className="min-w-0">
+            <h2 className="font-display text-sm sm:text-base font-bold tracking-wide text-white truncate">
+              Toko, Garasi &amp; Properti
             </h2>
-            <p className="text-[11px] font-mono-tabular text-emerald-400 font-semibold">
-              Saldo: ${cash.toLocaleString()}
-            </p>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono-tabular">
+              <span className="text-emerald-400 font-semibold">Saldo: ${cash.toLocaleString()}</span>
+              <span className="font-semibold" style={{ color: rankColor }}>
+                Lv.{rankLevel} {rankTitle}
+              </span>
+            </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Tutup Menu"
-            className="w-9 h-9 rounded-lg bg-slate-800 hover:bg-slate-700 flex items-center justify-center cursor-pointer"
+            className="w-9 h-9 rounded-lg bg-slate-800 hover:bg-slate-700 flex items-center justify-center shrink-0 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* 3 Compact Navigation Tabs */}
-        <div className="mt-3 grid grid-cols-3 gap-1.5 rounded-xl bg-slate-900/90 p-1 border border-white/10">
+        {/* 4 Compact Navigation Tabs */}
+        <div className="mt-3 grid grid-cols-4 gap-1 rounded-xl bg-slate-900/90 p-1 border border-white/10">
           <button
             type="button"
             onClick={() => setTab('senjata')}
-            className={`rounded-lg py-1.5 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+            className={`rounded-lg py-1.5 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
               tab === 'senjata' ? 'bg-cyan-400 text-slate-950' : 'text-slate-300 hover:text-white'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
             <span>Senjata</span>
           </button>
           <button
             type="button"
             onClick={() => setTab('kendaraan')}
-            className={`rounded-lg py-1.5 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+            className={`rounded-lg py-1.5 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
               tab === 'kendaraan' ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:text-white'
             }`}
           >
-            <Car className="w-3.5 h-3.5" />
+            <Car className="w-3.5 h-3.5 shrink-0" />
             <span>Panggil</span>
           </button>
           <button
             type="button"
             onClick={() => setTab('garasi')}
-            className={`rounded-lg py-1.5 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+            className={`rounded-lg py-1.5 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
               tab === 'garasi' ? 'bg-emerald-400 text-slate-950' : 'text-slate-300 hover:text-white'
             }`}
           >
-            <Wrench className="w-3.5 h-3.5" />
-            <span>Garasi &amp; Toko</span>
+            <Wrench className="w-3.5 h-3.5 shrink-0" />
+            <span>Garasi</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('properti')}
+            className={`rounded-lg py-1.5 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+              tab === 'properti' ? 'bg-fuchsia-400 text-slate-950' : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <Building2 className="w-3.5 h-3.5 shrink-0" />
+            <span>Properti</span>
           </button>
         </div>
 
@@ -207,6 +255,36 @@ export function WeaponWheel({
                   </div>
                 );
               })}
+            </div>
+
+            {/* Granat Fragmentasi & Granat EMP Refill */}
+            <div className="mt-2.5 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => onBuyGrenade('frag')}
+                className="rounded-xl bg-[#251208] hover:bg-[#361b0c] border border-orange-400/45 px-2.5 py-2 flex items-center justify-between text-xs cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5 text-orange-300 font-semibold">
+                  <Bomb className="w-3.5 h-3.5" />
+                  <span>+2 Frag ({fragCount}/12)</span>
+                </span>
+                <span className="font-mono-tabular text-[11px] text-emerald-300 font-bold">
+                  ${GRENADE_COSTS.frag}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onBuyGrenade('emp')}
+                className="rounded-xl bg-[#091c2b] hover:bg-[#0e2a40] border border-cyan-400/45 px-2.5 py-2 flex items-center justify-between text-xs cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5 text-cyan-300 font-semibold">
+                  <Zap className="w-3.5 h-3.5" />
+                  <span>+2 EMP ({empCount}/12)</span>
+                </span>
+                <span className="font-mono-tabular text-[11px] text-emerald-300 font-bold">
+                  ${GRENADE_COSTS.emp}
+                </span>
+              </button>
             </div>
 
             {/* 3 Playable Characters / Special Abilities (Z) */}
@@ -270,42 +348,109 @@ export function WeaponWheel({
         )}
 
         {tab === 'kendaraan' && (
-          <div className="mt-3 grid grid-cols-2 gap-2">
-            {DELIVER_ORDER.map((cid) => {
-              const spec = VEHICLE_SPECS[cid];
-              const cost = VEHICLE_DELIVERY_COSTS[cid];
-              const affordable = cash >= cost;
-              return (
+          <div className="mt-3 space-y-3">
+            {/* Personal Saved Garage Slots (Free Summon) */}
+            <div className="rounded-xl bg-slate-900/80 border border-white/12 p-2.5">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <span className="text-xs font-semibold text-emerald-300">
+                  Garasi Simpanan ({savedVehicles.length}/3 · Panggil Gratis)
+                </span>
                 <button
-                  key={cid}
                   type="button"
-                  onClick={() => {
-                    onDeliverVehicle(cid);
-                    onClose();
-                  }}
-                  className={`rounded-xl border p-2.5 text-left transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
-                    affordable
-                      ? 'bg-slate-900/85 hover:bg-slate-800 border-white/15'
-                      : 'bg-slate-900/50 border-white/8 opacity-75'
-                  }`}
+                  onClick={onSaveCurrentVehicle}
+                  className="rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/50 px-2 py-1 text-[10px] font-semibold text-emerald-200 flex items-center gap-1 cursor-pointer"
                 >
-                  <div>
-                    <div className="text-xs font-semibold truncate" style={{ color: spec.color }}>
-                      {spec.name}
-                    </div>
-                    <div className="mt-0.5 text-[10px] font-mono-tabular text-slate-400">
-                      {Math.round(spec.boostSpeed * 4.2)} km/h · ARM {spec.maxShield}
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between text-[11px] font-mono-tabular">
-                    <span className="text-slate-300">Panggil</span>
-                    <span className={affordable ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold'}>
-                      ${cost.toLocaleString()}
-                    </span>
-                  </div>
+                  <Save className="w-3 h-3" />
+                  <span>Simpan Saat Ini</span>
                 </button>
-              );
-            })}
+              </div>
+              {savedVehicles.length === 0 ? (
+                <p className="text-[11px] text-slate-400">
+                  Naiki atau dekati kendaraan lalu klik Simpan untuk memanggilnya gratis kapan saja.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                  {savedVehicles.map((sv) => {
+                    const spec = VEHICLE_SPECS[sv.classId];
+                    const cssColor = `#${sv.colorHex.toString(16).padStart(6, '0')}`;
+                    return (
+                      <div
+                        key={sv.slot}
+                        className="rounded-lg bg-slate-950/80 border border-white/10 p-2 flex items-center justify-between gap-1.5"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSummonSavedVehicle(sv.slot);
+                            onClose();
+                          }}
+                          className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer flex-1"
+                        >
+                          <span
+                            className="w-3 h-3 rounded-full shrink-0 border border-white/40"
+                            style={{ backgroundColor: cssColor }}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-semibold text-white truncate">
+                              {spec.name}
+                            </div>
+                            <div className="text-[10px] font-mono-tabular text-emerald-400">
+                              Gratis ($0)
+                            </div>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteSavedVehicle(sv.slot)}
+                          aria-label="Hapus slot garasi"
+                          className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-red-300 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {DELIVER_ORDER.map((cid) => {
+                const spec = VEHICLE_SPECS[cid];
+                const cost = VEHICLE_DELIVERY_COSTS[cid];
+                const affordable = cash >= cost;
+                return (
+                  <button
+                    key={cid}
+                    type="button"
+                    onClick={() => {
+                      onDeliverVehicle(cid);
+                      onClose();
+                    }}
+                    className={`rounded-xl border p-2.5 text-left transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
+                      affordable
+                        ? 'bg-slate-900/85 hover:bg-slate-800 border-white/15'
+                        : 'bg-slate-900/50 border-white/8 opacity-75'
+                    }`}
+                  >
+                    <div>
+                      <div className="text-xs font-semibold truncate" style={{ color: spec.color }}>
+                        {spec.name}
+                      </div>
+                      <div className="mt-0.5 text-[10px] font-mono-tabular text-slate-400">
+                        {Math.round(spec.boostSpeed * 4.2)} km/h · ARM {spec.maxShield}
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] font-mono-tabular">
+                      <span className="text-slate-300">Panggil</span>
+                      <span className={affordable ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold'}>
+                        ${cost.toLocaleString()}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -444,6 +589,68 @@ export function WeaponWheel({
                 <span>Suap Polisi</span>
                 <span className="font-mono-tabular text-[10px] text-amber-300">$800</span>
               </button>
+            </div>
+          </div>
+        )}
+
+        {tab === 'properti' && (
+          <div className="mt-3 space-y-2.5">
+            <div className="rounded-xl bg-slate-900/85 border border-fuchsia-400/25 p-2.5 flex items-center justify-between text-xs">
+              <div>
+                <div className="font-semibold text-fuchsia-200">
+                  Pendapatan Pasif Kota ({ownedProperties.length}/4)
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  Mengunjungi properti milikmu memulihkan HP &amp; Armor gratis
+                </div>
+              </div>
+              <div className="font-mono-tabular text-sm font-bold text-emerald-400 shrink-0">
+                +${passiveIncomePerCycle.toLocaleString()}/20d
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {CITY_PROPERTIES.map((prop) => {
+                const owned = ownedProperties.includes(prop.id);
+                const affordable = cash >= prop.price;
+                return (
+                  <div
+                    key={prop.id}
+                    className={`rounded-xl border p-2.5 flex flex-col justify-between gap-2 ${
+                      owned
+                        ? 'bg-emerald-950/35 border-emerald-400/50'
+                        : 'bg-slate-900/80 border-white/12'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold truncate" style={{ color: prop.color }}>
+                          {prop.name}
+                        </span>
+                        <span className="text-[10px] font-mono-tabular text-emerald-300 shrink-0">
+                          +${prop.incomePerCycle}/20d
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-slate-400">{prop.district}</div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={owned}
+                      onClick={() => onBuyProperty(prop.id)}
+                      className={`w-full rounded-lg py-1.5 px-2 text-[11px] font-semibold font-mono-tabular ${
+                        owned
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 cursor-default'
+                          : affordable
+                            ? 'bg-fuchsia-500/25 hover:bg-fuchsia-500/40 border border-fuchsia-400/50 text-fuchsia-100 cursor-pointer'
+                            : 'bg-slate-800/70 text-slate-400 border border-white/10 cursor-pointer'
+                      }`}
+                    >
+                      {owned ? 'DIMILIKI ✓' : `Beli $${prop.price.toLocaleString()}`}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

@@ -83,6 +83,11 @@ export class PlayerAvatar {
   private materials: THREE.Material[] = [];
 
   private stridePhase = 0;
+  private meleeSwingTimer = 0;
+
+  public triggerMeleeSwing() {
+    this.meleeSwingTimer = 0.32;
+  }
 
   constructor(scene: THREE.Scene) {
     this.jacketMat = this.trackMat(
@@ -318,14 +323,26 @@ export class PlayerAvatar {
       this.torsoGroup.position.y = THREE.MathUtils.damp(this.torsoGroup.position.y, 0.86, 12, delta);
     }
 
-    // Left arm swings opposite leg, or supports weapon when aiming
-    if (isAimingOrFiring) {
+    // Left arm swings opposite leg, or supports weapon when aiming, or executes melee punch
+    if (this.meleeSwingTimer > 0) {
+      this.meleeSwingTimer = Math.max(0, this.meleeSwingTimer - delta);
+      const t = 1 - this.meleeSwingTimer / 0.32;
+      const thrust = Math.sin(t * Math.PI);
+      this.torsoGroup.rotation.y = THREE.MathUtils.lerp(0, 0.52, thrust);
+      this.armR.rotation.x = THREE.MathUtils.lerp(0.45, Math.PI * 0.58 + aimPitch * 0.4, thrust);
+      this.armR.rotation.y = -0.25 * thrust;
+      this.armL.rotation.x = -0.45 * thrust;
+      this.armL.rotation.y = 0.2 * thrust;
+      this.headGroup.rotation.x = THREE.MathUtils.damp(this.headGroup.rotation.x, aimPitch * 0.35, 10, delta);
+    } else if (isAimingOrFiring) {
+      this.torsoGroup.rotation.y = THREE.MathUtils.damp(this.torsoGroup.rotation.y, 0, 14, delta);
       this.armR.rotation.x = THREE.MathUtils.clamp(Math.PI * 0.48 + aimPitch, 0.5, 2.5);
       this.armR.rotation.y = 0.14;
       this.armL.rotation.x = THREE.MathUtils.clamp(Math.PI * 0.44 + aimPitch, 0.45, 2.4);
       this.armL.rotation.y = -0.35;
       this.headGroup.rotation.x = THREE.MathUtils.clamp(aimPitch * 0.65, -0.5, 0.5);
     } else {
+      this.torsoGroup.rotation.y = THREE.MathUtils.damp(this.torsoGroup.rotation.y, 0, 14, delta);
       const armSwing = isGrounded && moveSpeedNorm > 0.06 ? Math.sin(this.stridePhase) * 0.42 : 0;
       this.armL.rotation.x = THREE.MathUtils.damp(this.armL.rotation.x, -armSwing, 12, delta);
       this.armL.rotation.y = THREE.MathUtils.damp(this.armL.rotation.y, 0, 12, delta);

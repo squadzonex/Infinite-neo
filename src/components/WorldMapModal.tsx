@@ -17,6 +17,13 @@ interface WorldMapModalProps {
   stats: PlayerStats;
   missionsCompleted: number;
   stuntsCompleted: number;
+  rankLevel: number;
+  rankTitle: string;
+  rankColor: string;
+  rankXp: number;
+  nextRankXp: number;
+  ownedPropertiesCount: number;
+  passiveIncomePerCycle: number;
   onSetCustomPin: (x: number, z: number) => void;
   onClearCustomPin: () => void;
   onClose: () => void;
@@ -38,6 +45,13 @@ export function WorldMapModal({
   stats,
   missionsCompleted,
   stuntsCompleted,
+  rankLevel,
+  rankTitle,
+  rankColor,
+  rankXp,
+  nextRankXp,
+  ownedPropertiesCount,
+  passiveIncomePerCycle,
   onSetCustomPin,
   onClearCustomPin,
   onClose,
@@ -151,6 +165,19 @@ export function WorldMapModal({
         ctx.beginPath();
         ctx.arc(bx, bz, 4.5, 0, Math.PI * 2);
         ctx.stroke();
+      } else if (blip.kind === 'property') {
+        ctx.fillStyle = blip.owned ? '#22c55e' : '#f59e0b';
+        ctx.strokeStyle = '#090d16';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(bx, bz - 6);
+        ctx.lineTo(bx + 5.2, bz - 1);
+        ctx.lineTo(bx + 5.2, bz + 5);
+        ctx.lineTo(bx - 5.2, bz + 5);
+        ctx.lineTo(bx - 5.2, bz - 1);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
       } else if (blip.kind === 'police') {
         ctx.fillStyle = '#3b82f6';
         ctx.fillRect(bx - 3.2, bz - 3.2, 6.4, 6.4);
@@ -254,7 +281,7 @@ export function WorldMapModal({
                   <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 inline-block" /> Pin GPS
                 </span>
                 <span className="flex items-center gap-1">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-emerald-400/70 inline-block" /> Taman
+                  <span className="w-2.5 h-2.5 rounded-sm bg-emerald-400 inline-block" /> Properti
                 </span>
                 <span className="flex items-center gap-1">
                   <span className="w-2.5 h-2.5 rounded-sm bg-orange-400/70 inline-block" /> Industri
@@ -279,7 +306,16 @@ export function WorldMapModal({
 
           {/* Career Statistics Panel */}
           <div className="md:col-span-5 grid grid-cols-2 md:grid-cols-1 gap-2">
+            <div className="col-span-2 md:col-span-1 rounded-xl bg-slate-900/90 border border-white/15 px-3 py-2">
+              <div className="flex items-center justify-between gap-2 text-xs font-bold">
+                <span style={{ color: rankColor }}>Lv.{rankLevel} {rankTitle}</span>
+                <span className="font-mono-tabular text-[10px] text-slate-400">
+                  {rankXp} / {nextRankXp} XP
+                </span>
+              </div>
+            </div>
             {[
+              { label: 'Properti Dimiliki', val: `${ownedPropertiesCount}/4 (+$${passiveIncomePerCycle}/20d)`, color: 'text-emerald-300' },
               { label: 'Total Eliminasi', val: stats.kills.toLocaleString(), color: 'text-red-300' },
               { label: 'Misi Selesai', val: missionsCompleted.toLocaleString(), color: 'text-fuchsia-300' },
               { label: 'Stunt & Cincin', val: stuntsCompleted.toLocaleString(), color: 'text-amber-300' },
@@ -290,10 +326,10 @@ export function WorldMapModal({
             ].map((s) => (
               <div
                 key={s.label}
-                className="rounded-xl bg-slate-900/80 border border-white/10 px-3 py-2 flex items-center justify-between"
+                className="rounded-xl bg-slate-900/80 border border-white/10 px-3 py-2 flex items-center justify-between gap-2"
               >
-                <span className="text-[11px] text-slate-400">{s.label}</span>
-                <span className={`font-mono-tabular text-xs font-bold ${s.color}`}>{s.val}</span>
+                <span className="text-[11px] text-slate-400 truncate">{s.label}</span>
+                <span className={`font-mono-tabular text-xs font-bold shrink-0 ${s.color}`}>{s.val}</span>
               </div>
             ))}
           </div>

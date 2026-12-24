@@ -552,6 +552,40 @@ export class ProceduralAudioEngine {
     osc.stop(t + 0.18);
   }
 
+  public playMeleePunch() {
+    if (!this.canPlay() || !this.ctx || !this.masterGain) return;
+    const t = this.ctx.currentTime;
+    // Snappy air whoosh
+    if (this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(750, t);
+      bp.frequency.exponentialRampToValueAtTime(220, t + 0.14);
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.24, t);
+      ng.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(t);
+      src.stop(t + 0.17);
+    }
+    // Deep impact thud
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(165, t);
+    osc.frequency.exponentialRampToValueAtTime(42, t + 0.12);
+    g.gain.setValueAtTime(0.32, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(t);
+    osc.stop(t + 0.16);
+  }
+
   public dispose() {
     if (this.ctx) {
       void this.ctx.close();

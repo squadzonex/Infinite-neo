@@ -185,6 +185,29 @@ export class PedestrianCrowd {
     }
   }
 
+  public knockNear(originX: number, originZ: number, radius = 3.2): number {
+    const rSq = radius * radius;
+    let hitCount = 0;
+    for (let i = 0; i < this.activeCount; i++) {
+      const a = this.agents[i];
+      if (a.knockTimer > 0.2) continue;
+      const dx = a.x - originX;
+      const dz = a.z - originZ;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < rSq) {
+        const len = Math.max(0.1, Math.sqrt(dSq));
+        a.knockTimer = 1.65;
+        a.fleeTimer = 5.5;
+        a.fleeDx = dx / len;
+        a.fleeDz = dz / len;
+        a.x += a.fleeDx * 0.9;
+        a.z += a.fleeDz * 0.9;
+        hitCount++;
+      }
+    }
+    return hitCount;
+  }
+
   public update(
     delta: number,
     playerPos: THREE.Vector3,

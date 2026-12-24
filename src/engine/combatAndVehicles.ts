@@ -23,10 +23,113 @@ import {
 import { StreetPropsManager, type DestructibleHitEvent } from './streetProps';
 
 export type WeaponId = 0 | 1 | 2 | 3;
+export type GrenadeType = 'frag' | 'emp';
 export type DifficultyId = 'easy' | 'normal' | 'hard';
 export type VehicleClassId = 'interceptor' | 'tank' | 'bike' | 'sedan' | 'buggy' | 'striker';
 export type SpecialAbilityId = 'bullet_time' | 'driving_focus' | 'rage_mode';
 export type MissionKind = 'deliver' | 'hunt' | 'heist' | 'race' | 'chase' | 'gang_raid';
+
+export const GRENADE_COSTS: Record<GrenadeType, number> = {
+  frag: 120,
+  emp: 150,
+};
+
+export interface CityPropertyDef {
+  id: string;
+  name: string;
+  district: string;
+  x: number;
+  z: number;
+  price: number;
+  incomePerCycle: number;
+  color: string;
+  colorHex: number;
+}
+
+export const CITY_PROPERTIES: CityPropertyDef[] = [
+  {
+    id: 'apt_downtown',
+    name: 'Apartemen Neo Pusat',
+    district: 'Pusat Kota Neo',
+    x: 11.5,
+    z: -52.5,
+    price: 2500,
+    incomePerCycle: 180,
+    color: '#38bdf8',
+    colorHex: 0x38bdf8,
+  },
+  {
+    id: 'club_park',
+    name: 'Klub Malam Taman',
+    district: 'Taman Emerald',
+    x: -180.5,
+    z: -116.5,
+    price: 4200,
+    incomePerCycle: 320,
+    color: '#4ade80',
+    colorHex: 0x4ade80,
+  },
+  {
+    id: 'depot_harbor',
+    name: 'Gudang Logistik Pelabuhan',
+    district: 'Pelabuhan Industri',
+    x: 180.5,
+    z: 116.5,
+    price: 6500,
+    incomePerCycle: 520,
+    color: '#f97316',
+    colorHex: 0xf97316,
+  },
+  {
+    id: 'penthouse_sky',
+    name: 'Penthouse Menara Langit',
+    district: 'Pusat Kota Neo',
+    x: -116.5,
+    z: 139.5,
+    price: 9500,
+    incomePerCycle: 820,
+    color: '#e879f9',
+    colorHex: 0xe879f9,
+  },
+];
+
+export interface SavedVehicleSlot {
+  slot: number;
+  classId: VehicleClassId;
+  colorHex: number;
+}
+
+export interface PlayerRankDef {
+  level: number;
+  title: string;
+  minXp: number;
+  missionBonusPct: number;
+  color: string;
+}
+
+export const PLAYER_RANKS: PlayerRankDef[] = [
+  { level: 1, title: 'Pendatang Kota', minXp: 0, missionBonusPct: 0, color: '#94a3b8' },
+  { level: 2, title: 'Kurir Jalanan', minXp: 200, missionBonusPct: 10, color: '#38bdf8' },
+  { level: 3, title: 'Penakluk Distrik', minXp: 550, missionBonusPct: 20, color: '#4ade80' },
+  { level: 4, title: 'Kapten Sindikat', minXp: 1100, missionBonusPct: 35, color: '#facc15' },
+  { level: 5, title: 'Komandan Elite', minXp: 1900, missionBonusPct: 50, color: '#f97316' },
+  { level: 6, title: 'Penguasa Neo-Metropolis', minXp: 3000, missionBonusPct: 75, color: '#e879f9' },
+];
+
+export function getRankForXp(xp: number) {
+  let current = PLAYER_RANKS[0];
+  let next = PLAYER_RANKS[1];
+  for (let i = 0; i < PLAYER_RANKS.length; i++) {
+    if (xp >= PLAYER_RANKS[i].minXp) {
+      current = PLAYER_RANKS[i];
+      next = PLAYER_RANKS[Math.min(PLAYER_RANKS.length - 1, i + 1)];
+    }
+  }
+  return {
+    ...current,
+    nextRankXp: current.level === PLAYER_RANKS[PLAYER_RANKS.length - 1].level ? current.minXp : next.minXp,
+  };
+}
 
 export interface PlayerStats {
   kills: number;
@@ -343,8 +446,10 @@ export interface RadarBlip {
     | 'briefcase'
     | 'courier'
     | 'stunt'
+    | 'property'
     | 'pin';
   policeCone?: boolean;
+  owned?: boolean;
   yaw?: number;
 }
 
@@ -352,6 +457,10 @@ export interface CombatSnapshot {
   difficulty: DifficultyId;
   weaponId: WeaponId;
   weaponLevels: [number, number, number, number];
+  activeGrenade: GrenadeType;
+  fragCount: number;
+  empCount: number;
+  meleeReady: number;
   armorTier: number;
   vehicleColorHex: number;
   thirdPersonMode: boolean;
@@ -361,6 +470,15 @@ export interface CombatSnapshot {
   districtColor: string;
   customPin: { x: number; z: number } | null;
   missionTimerLeft: number;
+  rankLevel: number;
+  rankTitle: string;
+  rankColor: string;
+  rankXp: number;
+  nextRankXp: number;
+  ownedProperties: string[];
+  passiveIncomePerCycle: number;
+  passiveIncomeTimerPct: number;
+  savedVehicles: SavedVehicleSlot[];
   stats: PlayerStats;
   hp: number;
   maxHp: number;
@@ -417,6 +535,7 @@ interface PilotableVehicle {
   primaryTimer: number;
   secondaryTimer: number;
   dashTimer: number;
+  empStunTimer?: number;
   cruiseSpeed: number;
   flightMode: boolean;
   isTraffic?: boolean;
@@ -535,13 +654,33 @@ interface DamagePopInternal {
   duration: number;
 }
 
+interface ThrownGrenade {
+  active: boolean;
+  kind: GrenadeType;
+  mesh: THREE.Mesh;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  fuse: number;
+}
+
+interface PropertyMarker {
+  def: CityPropertyDef;
+  group: THREE.Group;
+  crystal: THREE.Mesh;
+  ringMat: THREE.MeshBasicMaterial;
+  crystalMat: THREE.MeshStandardMaterial;
+  healCooldown: number;
+}
+
 const MAX_DRONES = 18;
 const MAX_ROBOTS = 10;
 const MAX_PROJECTILES = 84;
+const MAX_GRENADES = 8;
 const MAX_PICKUPS = 20;
 const MAX_RINGS = 10;
 const MAX_BEAMS = 6;
 const MAX_PARTICLES = 72;
+const PASSIVE_INCOME_CYCLE = 20;
 const GTA_SAVE_KEY = 'neo_metropolis_gta_save_v1';
 
 const _tmpVec = new THREE.Vector3();
@@ -603,6 +742,12 @@ export class CombatAndVehicleSystem {
   private armorTier = 0;
   private garageColorHex = 0xe6a600;
   private weaponCooldown = 0;
+  private meleeCooldown = 0;
+  private fpsMeleeTimer = 0;
+  private grenadeThrowCooldown = 0;
+  private activeGrenade: GrenadeType = 'frag';
+  private fragCount = 4;
+  private empCount = 2;
   private recoilKick = 0;
   private swayTime = 0;
   private isAds = false;
@@ -622,8 +767,9 @@ export class CombatAndVehicleSystem {
   private robotCap = MAX_ROBOTS;
   private difficulty: DifficultyId = 'normal';
 
-  // Pooled VFX & Pickups
+  // Pooled VFX, Grenades & Pickups
   private projectiles: Projectile[] = [];
+  private grenades: ThrownGrenade[] = [];
   private pickups: PickupOrb[] = [];
   private rings: ShockRing[] = [];
   private beams: BeamFx[] = [];
@@ -709,6 +855,13 @@ export class CombatAndVehicleSystem {
   private customPin: { x: number; z: number } | null = null;
   private pinBeacon!: THREE.Group;
 
+  // === Long-Term Progression: Rank XP, Passive-Income Properties, Personal Garage Slots ===
+  private rankXp = 0;
+  private ownedProperties = new Set<string>();
+  private propertyMarkers: PropertyMarker[] = [];
+  private passiveIncomeTimer = 0;
+  private savedVehicles: SavedVehicleSlot[] = [];
+
   constructor(
     scene: THREE.Scene,
     camera: THREE.PerspectiveCamera,
@@ -746,6 +899,7 @@ export class CombatAndVehicleSystem {
     this.buildRogueCourier();
     this.buildGangOutpost();
     this.loadProgress();
+    this.buildPropertyMarkers();
     this.maxShield = 100 + ARMOR_TIER_BONUSES[this.armorTier];
     this.shield = this.maxShield;
     this.pedestrians = new PedestrianCrowd(scene, initialDroneCap >= 12 ? 24 : 16);
@@ -775,6 +929,11 @@ export class CombatAndVehicleSystem {
         garageColorHex: number;
         outfitId: string;
         helmetOn: boolean;
+        fragCount: number;
+        empCount: number;
+        rankXp: number;
+        ownedProperties: string[];
+        savedVehicles: SavedVehicleSlot[];
         stats: Partial<PlayerStats>;
       }>;
       if (typeof parsed.cash === 'number' && Number.isFinite(parsed.cash)) {
@@ -806,6 +965,32 @@ export class CombatAndVehicleSystem {
       if (typeof parsed.helmetOn === 'boolean') {
         this.helmetOn = parsed.helmetOn;
       }
+      if (typeof parsed.fragCount === 'number') {
+        this.fragCount = THREE.MathUtils.clamp(Math.round(parsed.fragCount), 0, 12);
+      }
+      if (typeof parsed.empCount === 'number') {
+        this.empCount = THREE.MathUtils.clamp(Math.round(parsed.empCount), 0, 12);
+      }
+      if (typeof parsed.rankXp === 'number' && Number.isFinite(parsed.rankXp)) {
+        this.rankXp = Math.max(0, Math.round(parsed.rankXp));
+      }
+      if (Array.isArray(parsed.ownedProperties)) {
+        for (const pid of parsed.ownedProperties) {
+          if (CITY_PROPERTIES.some((p) => p.id === pid)) {
+            this.ownedProperties.add(pid);
+          }
+        }
+      }
+      if (Array.isArray(parsed.savedVehicles)) {
+        this.savedVehicles = parsed.savedVehicles
+          .filter((sv) => sv && typeof sv.slot === 'number' && sv.classId in VEHICLE_SPECS)
+          .slice(0, 3)
+          .map((sv, idx) => ({
+            slot: idx,
+            classId: sv.classId,
+            colorHex: typeof sv.colorHex === 'number' ? sv.colorHex : 0xe6a600,
+          }));
+      }
       if (parsed.stats) {
         this.stats = {
           kills: Math.max(0, Math.round(parsed.stats.kills ?? 0)),
@@ -833,6 +1018,11 @@ export class CombatAndVehicleSystem {
           garageColorHex: this.garageColorHex,
           outfitId: this.outfitId,
           helmetOn: this.helmetOn,
+          fragCount: this.fragCount,
+          empCount: this.empCount,
+          rankXp: this.rankXp,
+          ownedProperties: Array.from(this.ownedProperties),
+          savedVehicles: this.savedVehicles,
           stats: {
             ...this.stats,
             distanceM: Math.round(this.stats.distanceM),
@@ -986,6 +1176,79 @@ export class CombatAndVehicleSystem {
     grp.visible = false;
     this.scene.add(grp);
     this.gangOutpost = { active: false, center: new THREE.Vector3(), mesh: grp };
+  }
+
+  private buildPropertyMarkers() {
+    const padGeo = this.trackGeo(new THREE.RingGeometry(1.8, 2.35, 24));
+    padGeo.rotateX(-Math.PI / 2);
+    const crystalGeo = this.trackGeo(new THREE.OctahedronGeometry(0.95, 0));
+
+    for (const def of CITY_PROPERTIES) {
+      const owned = this.ownedProperties.has(def.id);
+      const grp = new THREE.Group();
+      const surfY = this.city.getSurfaceHeight(def.x, def.z, 0, 0.8);
+      grp.position.set(def.x, surfY, def.z);
+
+      const ringMat = this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: owned ? 0x22c55e : def.colorHex,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: owned ? 0.85 : 0.6,
+        })
+      );
+      const pad = new THREE.Mesh(padGeo, ringMat);
+      pad.position.y = 0.08;
+
+      const crystalMat = this.trackMat(
+        new THREE.MeshStandardMaterial({
+          color: owned ? 0x4ade80 : def.colorHex,
+          emissive: owned ? 0x22c55e : def.colorHex,
+          emissiveIntensity: owned ? 1.2 : 0.65,
+          roughness: 0.25,
+          metalness: 0.6,
+        })
+      );
+      const crystal = new THREE.Mesh(crystalGeo, crystalMat);
+      crystal.position.y = 2.4;
+
+      grp.add(pad, crystal);
+      this.scene.add(grp);
+      this.propertyMarkers.push({
+        def,
+        group: grp,
+        crystal,
+        ringMat,
+        crystalMat,
+        healCooldown: 0,
+      });
+    }
+  }
+
+  private refreshPropertyVisual(id: string) {
+    const pm = this.propertyMarkers.find((m) => m.def.id === id);
+    if (!pm) return;
+    const owned = this.ownedProperties.has(id);
+    pm.ringMat.color.setHex(owned ? 0x22c55e : pm.def.colorHex);
+    pm.ringMat.opacity = owned ? 0.85 : 0.6;
+    pm.crystalMat.color.setHex(owned ? 0x4ade80 : pm.def.colorHex);
+    pm.crystalMat.emissive.setHex(owned ? 0x22c55e : pm.def.colorHex);
+    pm.crystalMat.emissiveIntensity = owned ? 1.2 : 0.65;
+  }
+
+  private grantRankXp(xp: number) {
+    if (xp <= 0) return;
+    const prevRank = getRankForXp(this.rankXp);
+    this.rankXp += Math.round(xp);
+    const nextRank = getRankForXp(this.rankXp);
+    if (nextRank.level > prevRank.level) {
+      this.audio.playCashChime();
+      this.showToast(
+        `NAIK PANGKAT Lv.${nextRank.level}: ${nextRank.title} (+${nextRank.missionBonusPct}% Misi)`,
+        nextRank.color,
+        4.2
+      );
+    }
   }
 
   private snapRoadCoord(val: number): number {
@@ -1149,10 +1412,17 @@ export class CombatAndVehicleSystem {
 
   private completeMission() {
     this.missionsCompleted++;
-    this.addCash(this.missionReward);
+    const rank = getRankForXp(this.rankXp);
+    const payout = Math.round(this.missionReward * (1 + rank.missionBonusPct / 100));
+    this.addCash(payout);
+    this.grantRankXp(160);
     this.saveProgress();
     this.audio.playCashChime();
-    this.showToast(`MISSION PASSED +$${this.missionReward.toLocaleString()}`, '#facc15', 4.0);
+    this.showToast(
+      `MISSION PASSED +$${payout.toLocaleString()}${rank.missionBonusPct > 0 ? ` (+${rank.missionBonusPct}%)` : ''}`,
+      '#facc15',
+      4.0
+    );
     const order: MissionKind[] = ['deliver', 'hunt', 'heist', 'race', 'chase', 'gang_raid'];
     const next = order[(order.indexOf(this.missionKind) + 1) % order.length];
     this.startMission(next, this.camera.position);
@@ -1356,12 +1626,18 @@ export class CombatAndVehicleSystem {
     return true;
   }
 
-  public deliverVehicle(classId: VehicleClassId, playerWalkPos: THREE.Vector3): boolean {
-    const cost = VEHICLE_DELIVERY_COSTS[classId];
-    if (this.cash < cost) {
+  public deliverVehicle(
+    classId: VehicleClassId,
+    playerWalkPos: THREE.Vector3,
+    freeFromGarage = false,
+    overrideColorHex?: number
+  ): boolean {
+    const cost = freeFromGarage ? 0 : VEHICLE_DELIVERY_COSTS[classId];
+    if (cost > 0 && this.cash < cost) {
       this.showToast(`Uang kurang ($${cost})`, '#f87171', 1.8);
       return false;
     }
+    const paintHex = overrideColorHex ?? this.garageColorHex;
     // Pick a free unoccupied vehicle of the requested class (prefer non-police distant unit)
     let chosen: PilotableVehicle | null = null;
     for (const v of this.vehicles) {
@@ -1371,7 +1647,7 @@ export class CombatAndVehicleSystem {
       }
     }
     if (!chosen) {
-      const built = this.createVehicleMesh(classId, this.garageColorHex, false);
+      const built = this.createVehicleMesh(classId, paintHex, false);
       const spec = VEHICLE_SPECS[classId];
       this.scene.add(built.group);
       chosen = {
@@ -1409,8 +1685,10 @@ export class CombatAndVehicleSystem {
       this.vehicles.push(chosen);
     }
 
-    this.cash -= cost;
-    this.saveProgress();
+    if (cost > 0) {
+      this.cash -= cost;
+      this.saveProgress();
+    }
     const camDir = new THREE.Vector3();
     this.camera.getWorldDirection(camDir);
     camDir.y = 0;
@@ -1427,16 +1705,246 @@ export class CombatAndVehicleSystem {
     chosen.velY = 0;
     chosen.velZ = 0;
     chosen.cruiseSpeed = 0;
+    chosen.empStunTimer = 0;
     chosen.flightMode = classId !== 'sedan' && classId !== 'buggy';
     if (chosen.primaryBodyMat) {
-      chosen.primaryBodyMat.color.setHex(this.garageColorHex);
+      chosen.primaryBodyMat.color.setHex(paintHex);
     }
     chosen.group.position.copy(chosen.pos);
     chosen.group.rotation.set(0, chosen.yaw, 0, 'YXZ');
     this.spawnRing(chosen.pos, 0x22d3ee, 6.5, 0.45);
     this.audio.playCashChime();
-    this.showToast(`${chosen.spec.name} DIKIRIM (-$${cost})`, '#22d3ee', 2.4);
+    this.showToast(
+      freeFromGarage ? `${chosen.spec.name} GARASI DIKIRIM (GRATIS)` : `${chosen.spec.name} DIKIRIM (-$${cost})`,
+      freeFromGarage ? '#4ade80' : '#22d3ee',
+      2.4
+    );
     return true;
+  }
+
+  public buyGrenade(kind: GrenadeType): boolean {
+    const cost = GRENADE_COSTS[kind];
+    const cur = kind === 'frag' ? this.fragCount : this.empCount;
+    if (cur >= 12) {
+      this.showToast('Kapasitas granat sudah penuh (12)', '#94a3b8', 1.8);
+      return false;
+    }
+    if (this.cash < cost) {
+      this.showToast(`Uang kurang ($${cost})`, '#f87171', 1.8);
+      return false;
+    }
+    this.cash -= cost;
+    if (kind === 'frag') this.fragCount = Math.min(12, this.fragCount + 2);
+    else this.empCount = Math.min(12, this.empCount + 2);
+    this.activeGrenade = kind;
+    this.saveProgress();
+    this.audio.playCashChime();
+    this.showToast(
+      kind === 'frag' ? `+2 Granat Frag (-$${cost})` : `+2 Granat EMP (-$${cost})`,
+      kind === 'frag' ? '#f97316' : '#22d3ee',
+      2.0
+    );
+    return true;
+  }
+
+  public cycleGrenadeType(): GrenadeType {
+    this.activeGrenade = this.activeGrenade === 'frag' ? 'emp' : 'frag';
+    this.showToast(
+      this.activeGrenade === 'frag'
+        ? `Granat Aktif: Fragmentasi (${this.fragCount})`
+        : `Granat Aktif: EMP (${this.empCount})`,
+      this.activeGrenade === 'frag' ? '#f97316' : '#22d3ee',
+      1.6
+    );
+    return this.activeGrenade;
+  }
+
+  public throwGrenade(): boolean {
+    if (this.isDead || this.grenadeThrowCooldown > 0) return false;
+    const count = this.activeGrenade === 'frag' ? this.fragCount : this.empCount;
+    if (count <= 0) {
+      const other: GrenadeType = this.activeGrenade === 'frag' ? 'emp' : 'frag';
+      const otherCount = other === 'frag' ? this.fragCount : this.empCount;
+      if (otherCount > 0) {
+        this.activeGrenade = other;
+      } else {
+        this.showToast('Granat habis! Beli di Toko (Tab)', '#f87171', 1.8);
+        return false;
+      }
+    }
+
+    let slot: ThrownGrenade | null = null;
+    for (const g of this.grenades) {
+      if (!g.active) {
+        slot = g;
+        break;
+      }
+    }
+    if (!slot) return false;
+
+    if (this.activeGrenade === 'frag') this.fragCount = Math.max(0, this.fragCount - 1);
+    else this.empCount = Math.max(0, this.empCount - 1);
+    this.grenadeThrowCooldown = 0.55;
+    this.saveProgress();
+
+    this.camera.getWorldDirection(_camFwd);
+    const origin = this.activeVehicle
+      ? this.activeVehicle.pos.clone().add(new THREE.Vector3(0, 1.35, 0))
+      : this.lastWalkPos.clone().add(new THREE.Vector3(0, -0.25, 0));
+    origin.addScaledVector(_camFwd, 1.15);
+
+    slot.active = true;
+    slot.kind = this.activeGrenade;
+    slot.fuse = 1.45;
+    slot.pos.copy(origin);
+    slot.vel.copy(_camFwd).multiplyScalar(24);
+    slot.vel.y += 7.5;
+    (slot.mesh.material as THREE.MeshBasicMaterial).color.setHex(
+      slot.kind === 'frag' ? 0xf97316 : 0x22d3ee
+    );
+    slot.mesh.position.copy(slot.pos);
+    slot.mesh.visible = true;
+
+    this.audio.playMeleePunch();
+    if (!this.activeVehicle) {
+      this.avatar.triggerMeleeSwing();
+      this.fpsMeleeTimer = 0.22;
+    }
+    return true;
+  }
+
+  public triggerMelee(): boolean {
+    if (this.isDead || this.activeVehicle || this.meleeCooldown > 0) return false;
+    this.meleeCooldown = 0.48;
+    this.fpsMeleeTimer = 0.28;
+    this.avatar.triggerMeleeSwing();
+    this.audio.playMeleePunch();
+
+    this.camera.getWorldDirection(_camFwd);
+    _camFwd.y = 0;
+    if (_camFwd.lengthSq() < 0.01) _camFwd.set(0, 0, -1);
+    _camFwd.normalize();
+    const reachCenter = this.lastWalkPos.clone().addScaledVector(_camFwd, 1.45);
+    const dmg = 55;
+    let landed = false;
+
+    for (let i = 0; i < this.robotCap; i++) {
+      const r = this.robots[i];
+      if (!r.active) continue;
+      _tmpVec2.set(r.pos.x, r.pos.y + 1.25, r.pos.z);
+      if (_tmpVec2.distanceTo(reachCenter) < 2.35) {
+        r.stunTimer = Math.max(r.stunTimer, 0.55);
+        r.pos.addScaledVector(_camFwd, 1.15);
+        this.damageRobot(r, dmg, _tmpVec2, '#facc15');
+        landed = true;
+      }
+    }
+    for (let i = 0; i < this.droneCap; i++) {
+      const d = this.drones[i];
+      if (!d.active) continue;
+      if (d.pos.distanceTo(reachCenter) < 2.45) {
+        d.pos.addScaledVector(_camFwd, 1.2);
+        this.damageDrone(d, 48, d.pos, '#facc15');
+        landed = true;
+      }
+    }
+    if (this.bossMech && this.bossMech.active) {
+      _tmpVec2.set(this.bossMech.pos.x, this.bossMech.pos.y + 1.8, this.bossMech.pos.z);
+      if (_tmpVec2.distanceTo(reachCenter) < 3.0) {
+        this.damageRobot(this.bossMech, dmg, _tmpVec2, '#facc15');
+        landed = true;
+      }
+    }
+    if (this.rogueCourier.active && this.rogueCourier.pos.distanceTo(reachCenter) < 2.75) {
+      this.damageRogueCourier(60, reachCenter);
+      landed = true;
+    }
+
+    const propHits = this.streetProps.damageNear(reachCenter.x, reachCenter.y, reachCenter.z, 2.3, 95, _camFwd);
+    if (propHits.length > 0) {
+      this.handleStreetPropHits(propHits);
+      landed = true;
+    }
+    const pedsHit = this.pedestrians.knockNear(reachCenter.x, reachCenter.z, 2.4);
+    if (pedsHit > 0) {
+      this.addHeat(25);
+      this.hitmarkerTimer = 0.14;
+      this.hitmarkerKill = false;
+      this.audio.playHitmarker(false);
+      this.spawnImpactBurst(reachCenter, 'dust');
+      landed = true;
+    }
+    if (landed) {
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.14);
+    }
+    return true;
+  }
+
+  public buyProperty(id: string): boolean {
+    const def = CITY_PROPERTIES.find((p) => p.id === id);
+    if (!def) return false;
+    if (this.ownedProperties.has(id)) {
+      this.showToast(`${def.name} sudah dimiliki`, '#4ade80', 1.8);
+      return false;
+    }
+    if (this.cash < def.price) {
+      this.showToast(`Uang kurang ($${def.price.toLocaleString()})`, '#f87171', 1.8);
+      return false;
+    }
+    this.cash -= def.price;
+    this.ownedProperties.add(id);
+    this.refreshPropertyVisual(id);
+    this.grantRankXp(120);
+    this.saveProgress();
+    this.audio.playCashChime();
+    this.showToast(
+      `MEMBELI ${def.name.toUpperCase()} (+$${def.incomePerCycle}/20d)`,
+      '#4ade80',
+      3.0
+    );
+    return true;
+  }
+
+  public saveCurrentVehicle(): boolean {
+    const target = this.activeVehicle ?? this.nearbyVehicle;
+    if (!target) {
+      this.showToast('Masuk atau dekati kendaraan untuk disimpan', '#fbbf24', 2.0);
+      return false;
+    }
+    const colorHex = target.primaryBodyMat
+      ? target.primaryBodyMat.color.getHex()
+      : this.garageColorHex;
+    const slot: SavedVehicleSlot = {
+      slot: this.savedVehicles.length < 3 ? this.savedVehicles.length : 0,
+      classId: target.id,
+      colorHex,
+    };
+    if (this.savedVehicles.length < 3) {
+      this.savedVehicles.push(slot);
+    } else {
+      // Shift oldest and append newest at end, normalize slot indices 0..2
+      this.savedVehicles.shift();
+      this.savedVehicles.push(slot);
+    }
+    this.savedVehicles = this.savedVehicles.map((s, i) => ({ ...s, slot: i }));
+    this.saveProgress();
+    this.audio.playCashChime();
+    this.showToast(`${target.spec.name} DISIMPAN KE GARASI`, '#4ade80', 2.2);
+    return true;
+  }
+
+  public summonSavedVehicle(slotIndex: number, playerWalkPos: THREE.Vector3): boolean {
+    const saved = this.savedVehicles.find((s) => s.slot === slotIndex);
+    if (!saved) return false;
+    return this.deliverVehicle(saved.classId, playerWalkPos, true, saved.colorHex);
+  }
+
+  public deleteSavedVehicle(slotIndex: number) {
+    this.savedVehicles = this.savedVehicles
+      .filter((s) => s.slot !== slotIndex)
+      .map((s, i) => ({ ...s, slot: i }));
+    this.saveProgress();
+    this.showToast('Slot garasi dikosongkan', '#94a3b8', 1.5);
   }
 
   public toggleVehicleFlight(): boolean {
@@ -3260,6 +3768,22 @@ export class CombatAndVehicleSystem {
         duration: 0.5,
       });
     }
+
+    const grenGeo = this.trackGeo(new THREE.SphereGeometry(0.24, 10, 8));
+    for (let i = 0; i < MAX_GRENADES; i++) {
+      const mat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xf97316 }));
+      const mesh = new THREE.Mesh(grenGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.grenades.push({
+        active: false,
+        kind: 'frag',
+        mesh,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        fuse: 0,
+      });
+    }
   }
 
   private buildPickupPool() {
@@ -3553,6 +4077,8 @@ export class CombatAndVehicleSystem {
     this.shield = this.maxShield;
     this.damageFlash = 0;
     this.timeSinceHit = 10;
+    this.fragCount = Math.max(this.fragCount, 2);
+    this.empCount = Math.max(this.empCount, 1);
     if (this.activeVehicle) {
       this.activeVehicle = null;
       this.weaponMount.visible = !this.thirdPersonMode;
@@ -3749,6 +4275,7 @@ export class CombatAndVehicleSystem {
       this.streak++;
       this.stats.kills++;
       this.addCash(bounty);
+      this.grantRankXp(drone.isGunship ? 30 : 18);
       this.saveProgress();
       this.addHeat(62);
       this.specialEnergy = Math.min(100, this.specialEnergy + 12);
@@ -3799,6 +4326,7 @@ export class CombatAndVehicleSystem {
       this.streak++;
       this.stats.kills++;
       this.addCash(bounty);
+      this.grantRankXp(isBoss ? 150 : robot.tier === 'enforcer' ? 36 : 24);
       this.saveProgress();
       this.addHeat(isBoss ? 120 : 90);
       this.specialEnergy = Math.min(100, this.specialEnergy + (isBoss ? 40 : 18));
@@ -3832,6 +4360,7 @@ export class CombatAndVehicleSystem {
     this.audio.playExplosion(1.1);
     this.shakeIntensity = Math.max(this.shakeIntensity, 0.22);
     this.pedestrians.alertDangerNear(center.x, center.z, radius + 24);
+    this.pedestrians.knockNear(center.x, center.z, radius * 0.65);
     const propHits = this.streetProps.damageNear(center.x, center.y, center.z, radius * 0.75, maxDmg);
     if (propHits.length > 0) this.handleStreetPropHits(propHits);
     if (this.rogueCourier.active) {
@@ -4212,6 +4741,9 @@ export class CombatAndVehicleSystem {
   ) {
     this.lastSpawnProtectionLeft = Math.max(0, spawnProtectionLeft);
     this.weaponCooldown = Math.max(0, this.weaponCooldown - delta);
+    this.meleeCooldown = Math.max(0, this.meleeCooldown - delta);
+    this.fpsMeleeTimer = Math.max(0, this.fpsMeleeTimer - delta);
+    this.grenadeThrowCooldown = Math.max(0, this.grenadeThrowCooldown - delta);
     this.hitmarkerTimer = Math.max(0, this.hitmarkerTimer - delta);
     this.damageFlash = combatLocked ? 0 : Math.max(0, this.damageFlash - delta * 2.4);
     this.shakeIntensity = Math.max(0, this.shakeIntensity - delta * 1.4);
@@ -4263,13 +4795,14 @@ export class CombatAndVehicleSystem {
         const baseX = THREE.MathUtils.lerp(0.28, 0.0, this.adsBlend);
         const baseY = THREE.MathUtils.lerp(-0.24, -0.145, this.adsBlend);
         const baseZ = THREE.MathUtils.lerp(-0.48, -0.35, this.adsBlend);
+        const meleeThrust = this.fpsMeleeTimer > 0 ? Math.sin((1 - this.fpsMeleeTimer / 0.28) * Math.PI) : 0;
 
         this.weaponMount.position.set(
-          baseX + Math.sin(this.swayTime * 0.5) * (moveAmt > 0.05 ? 0.015 : 0.003) * swayScale,
-          baseY + Math.abs(Math.cos(this.swayTime)) * (moveAmt > 0.05 ? -0.014 : -0.003) * swayScale,
-          baseZ + this.recoilKick * THREE.MathUtils.lerp(1.0, 0.45, this.adsBlend)
+          baseX - meleeThrust * 0.14 + Math.sin(this.swayTime * 0.5) * (moveAmt > 0.05 ? 0.015 : 0.003) * swayScale,
+          baseY + meleeThrust * 0.05 + Math.abs(Math.cos(this.swayTime)) * (moveAmt > 0.05 ? -0.014 : -0.003) * swayScale,
+          baseZ - meleeThrust * 0.26 + this.recoilKick * THREE.MathUtils.lerp(1.0, 0.45, this.adsBlend)
         );
-        this.weaponMount.rotation.x = this.recoilKick * THREE.MathUtils.lerp(0.65, 0.25, this.adsBlend);
+        this.weaponMount.rotation.x = this.recoilKick * THREE.MathUtils.lerp(0.65, 0.25, this.adsBlend) - meleeThrust * 0.35;
         this.weaponMount.visible = !(this.adsBlend > 0.65 && this.activeWeapon === 2);
       } else {
         this.weaponMount.visible = false;
@@ -4495,9 +5028,18 @@ export class CombatAndVehicleSystem {
         }
 
         v.turnCooldown = Math.max(0, v.turnCooldown - delta);
+        if ((v.empStunTimer ?? 0) > 0) {
+          v.empStunTimer = Math.max(0, (v.empStunTimer ?? 0) - delta);
+        }
         let rolledSpeed = 0;
 
-        if (d > 195 && !this.activeVehicle) {
+        if ((v.empStunTimer ?? 0) > 0) {
+          v.speed = 0;
+          if (v.isPolice && v.policeStrobeL && v.policeStrobeR) {
+            v.policeStrobeL.color.setRGB(0.2, 2.4, 3.6);
+            v.policeStrobeR.color.setRGB(0.2, 2.4, 3.6);
+          }
+        } else if (d > 195 && !this.activeVehicle) {
           this.relocateVehicleAhead(v, focusPos);
         } else if (v.isPolice && this.wantedStars >= 1 && !combatLocked && !this.isDead && spawnProtectionLeft <= 0) {
           // Police Pursuit Cruiser actively intercepts & fires on high-heat player
@@ -5126,6 +5668,129 @@ export class CombatAndVehicleSystem {
       this.gangOutpost.mesh.rotation.y = elapsed * 1.2;
     }
 
+    // Update Thrown Frag & EMP Grenades (gravity, bounce, direct contact, detonation)
+    for (const g of this.grenades) {
+      if (!g.active) continue;
+      g.fuse -= delta;
+      g.vel.y -= 24 * delta;
+      g.pos.addScaledVector(g.vel, delta);
+
+      const floorY = this.city.getSurfaceHeight(g.pos.x, g.pos.z, g.pos.y, 0.3);
+      if (g.pos.y < floorY + 0.24) {
+        g.pos.y = floorY + 0.24;
+        g.vel.y = Math.abs(g.vel.y) * 0.42;
+        g.vel.x *= 0.68;
+        g.vel.z *= 0.68;
+      }
+      if (g.pos.y < 3.0 && this.city.resolveCollision(_tmpVec.copy(g.pos), 0.26)) {
+        g.vel.x *= -0.55;
+        g.vel.z *= -0.55;
+      }
+      g.mesh.position.copy(g.pos);
+      g.mesh.rotation.x += delta * 9;
+      g.mesh.rotation.y += delta * 6;
+      const blink = Math.floor(elapsed * 14) % 2 === 0;
+      (g.mesh.material as THREE.MeshBasicMaterial).color.setHex(
+        g.kind === 'frag' ? (blink ? 0xfef08a : 0xf97316) : blink ? 0xffffff : 0x22d3ee
+      );
+
+      let directHit = false;
+      for (let i = 0; i < this.droneCap && !directHit; i++) {
+        if (this.drones[i].active && this.drones[i].pos.distanceTo(g.pos) < 1.65) directHit = true;
+      }
+      for (let i = 0; i < this.robotCap && !directHit; i++) {
+        const r = this.robots[i];
+        if (r.active) {
+          _tmpVec2.set(r.pos.x, r.pos.y + 1.25, r.pos.z);
+          if (_tmpVec2.distanceTo(g.pos) < 1.65) directHit = true;
+        }
+      }
+      if (!directHit && this.rogueCourier.active && this.rogueCourier.pos.distanceTo(g.pos) < 2.3) {
+        directHit = true;
+      }
+
+      if (g.fuse <= 0 || directHit) {
+        g.active = false;
+        g.mesh.visible = false;
+        if (g.kind === 'frag') {
+          this.applySplashDamage(g.pos, 11.5, 135, 0xf97316, '#fb923c');
+          this.addHeat(55);
+        } else {
+          // EMP Grenade: wide cyan burst, stalls drones/robots/vehicles & deals shield damage
+          this.audio.playEmpBurst();
+          this.spawnRing(g.pos, 0x22d3ee, 14.5, 0.55);
+          this.spawnBurst(g.pos, 0x38bdf8, 16);
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.2);
+          for (let i = 0; i < this.droneCap; i++) {
+            const d = this.drones[i];
+            if (!d.active) continue;
+            if (d.pos.distanceTo(g.pos) <= 14.5) {
+              d.stunTimer = Math.max(d.stunTimer, 5.5);
+              this.damageDrone(d, 110, d.pos, '#22d3ee');
+            }
+          }
+          for (let i = 0; i < this.robotCap; i++) {
+            const r = this.robots[i];
+            if (!r.active) continue;
+            _tmpVec2.set(r.pos.x, r.pos.y + 1.35, r.pos.z);
+            if (_tmpVec2.distanceTo(g.pos) <= 14.5) {
+              r.stunTimer = Math.max(r.stunTimer, 5.5);
+              this.damageRobot(r, 85, _tmpVec2, '#22d3ee');
+            }
+          }
+          if (this.bossMech && this.bossMech.active && this.bossMech.pos.distanceTo(g.pos) <= 15.5) {
+            this.bossMech.stunTimer = Math.max(this.bossMech.stunTimer, 3.0);
+            _tmpVec2.set(this.bossMech.pos.x, this.bossMech.pos.y + 2.4, this.bossMech.pos.z);
+            this.damageRobot(this.bossMech, 120, _tmpVec2, '#22d3ee');
+          }
+          if (this.rogueCourier.active && this.rogueCourier.pos.distanceTo(g.pos) <= 14.5) {
+            this.damageRogueCourier(90, g.pos);
+          }
+          for (const v of this.vehicles) {
+            if (v !== this.activeVehicle && v.pos.distanceTo(g.pos) <= 15) {
+              v.empStunTimer = 5.0;
+              v.speed = 0;
+            }
+          }
+          this.addHeat(35);
+        }
+      }
+    }
+
+    // Update City Properties (rotating crystal beacon, free repair at owned, 20s passive income)
+    for (const pm of this.propertyMarkers) {
+      pm.crystal.rotation.y = elapsed * 1.4;
+      pm.crystal.position.y = 2.4 + Math.sin(elapsed * 2.5) * 0.22;
+      if (pm.healCooldown > 0) pm.healCooldown = Math.max(0, pm.healCooldown - delta);
+      if (
+        !combatLocked &&
+        !this.isDead &&
+        this.ownedProperties.has(pm.def.id) &&
+        pm.healCooldown <= 0 &&
+        Math.hypot(pm.def.x - focusPos.x, pm.def.z - focusPos.z) < 4.5 &&
+        (this.hp < this.maxHp || this.shield < this.maxShield)
+      ) {
+        this.hp = this.maxHp;
+        this.shield = this.maxShield;
+        pm.healCooldown = 12.0;
+        this.audio.playPickup(true);
+        this.showToast(`${pm.def.name}: HP & Armor Pulih Gratis!`, '#4ade80', 2.2);
+      }
+    }
+    if (!combatLocked && !this.isDead && this.ownedProperties.size > 0) {
+      this.passiveIncomeTimer += delta;
+      if (this.passiveIncomeTimer >= PASSIVE_INCOME_CYCLE) {
+        this.passiveIncomeTimer -= PASSIVE_INCOME_CYCLE;
+        const payout = this.getPassiveIncomePerCycle();
+        if (payout > 0) {
+          this.addCash(payout);
+          this.saveProgress();
+          this.audio.playCashChime();
+          this.showToast(`Pendapatan Properti +$${payout.toLocaleString()}`, '#4ade80', 2.4);
+        }
+      }
+    }
+
     // Update floating Stunt Rings
     for (let i = 0; i < this.stuntRings.length; i++) {
       const sr = this.stuntRings[i];
@@ -5139,6 +5804,7 @@ export class CombatAndVehicleSystem {
       if (!combatLocked && !this.isDead && sr.cooldown <= 0 && sr.pos.distanceTo(focusPos) < (this.activeVehicle ? 4.8 : 3.2)) {
         this.stuntsCompleted++;
         this.addCash(300);
+        this.grantRankXp(40);
         this.saveProgress();
         this.audio.playCashChime();
         this.spawnRing(sr.pos, 0xfacc15, 7, 0.45);
@@ -5367,9 +6033,20 @@ export class CombatAndVehicleSystem {
     if (this.missionKind !== 'hunt') {
       out.push({ x: this.waypoint.x, z: this.waypoint.z, kind: 'mission' });
     }
+    for (const def of CITY_PROPERTIES) {
+      out.push({ x: def.x, z: def.z, kind: 'property', owned: this.ownedProperties.has(def.id) });
+    }
     if (this.customPin) {
       out.push({ x: this.customPin.x, z: this.customPin.z, kind: 'pin' });
     }
+  }
+
+  private getPassiveIncomePerCycle(): number {
+    let total = 0;
+    for (const def of CITY_PROPERTIES) {
+      if (this.ownedProperties.has(def.id)) total += def.incomePerCycle;
+    }
+    return total;
   }
 
   public getSnapshot(): CombatSnapshot {
@@ -5395,10 +6072,16 @@ export class CombatAndVehicleSystem {
     const focusZ = v ? v.pos.z : this.lastWalkPos.z;
     const district = this.city.getDistrictAt(focusX, focusZ);
     const bossActive = !!(this.bossMech && this.bossMech.active);
+    const rank = getRankForXp(this.rankXp);
+    const passiveCycleCash = this.getPassiveIncomePerCycle();
     return {
       difficulty: this.difficulty,
       weaponId: this.activeWeapon,
       weaponLevels: [...this.weaponLevels] as [number, number, number, number],
+      activeGrenade: this.activeGrenade,
+      fragCount: this.fragCount,
+      empCount: this.empCount,
+      meleeReady: 1 - Math.min(1, this.meleeCooldown / 0.48),
       armorTier: this.armorTier,
       vehicleColorHex: this.garageColorHex,
       thirdPersonMode: this.thirdPersonMode,
@@ -5408,6 +6091,16 @@ export class CombatAndVehicleSystem {
       districtColor: district.color,
       customPin: this.customPin,
       missionTimerLeft: Math.max(0, Math.ceil(this.missionTimerLeft)),
+      rankLevel: rank.level,
+      rankTitle: rank.title,
+      rankColor: rank.color,
+      rankXp: this.rankXp,
+      nextRankXp: rank.nextRankXp,
+      ownedProperties: Array.from(this.ownedProperties),
+      passiveIncomePerCycle: passiveCycleCash,
+      passiveIncomeTimerPct:
+        passiveCycleCash > 0 ? Math.min(1, this.passiveIncomeTimer / PASSIVE_INCOME_CYCLE) : 0,
+      savedVehicles: [...this.savedVehicles],
       stats: {
         ...this.stats,
         distanceM: Math.round(this.stats.distanceM),
@@ -5450,7 +6143,7 @@ export class CombatAndVehicleSystem {
         detail: this.missionDetail,
         progress: this.missionProgress,
         target: this.missionTarget,
-        reward: this.missionReward,
+        reward: Math.round(this.missionReward * (1 + rank.missionBonusPct / 100)),
         waypointX: this.waypoint.x,
         waypointZ: this.waypoint.z,
         distanceM: Math.round(Math.hypot(this.waypoint.x - focusX, this.waypoint.z - focusZ)),
@@ -5483,10 +6176,12 @@ export class CombatAndVehicleSystem {
       this.bossMech.group.parent?.remove(this.bossMech.group);
     }
     for (const p of this.projectiles) p.mesh.parent?.remove(p.mesh);
+    for (const g of this.grenades) g.mesh.parent?.remove(g.mesh);
     for (const orb of this.pickups) orb.mesh.parent?.remove(orb.mesh);
     for (const r of this.rings) r.mesh.parent?.remove(r.mesh);
     for (const b of this.beams) b.mesh.parent?.remove(b.mesh);
     for (const pt of this.particles) pt.mesh.parent?.remove(pt.mesh);
+    for (const pm of this.propertyMarkers) pm.group.parent?.remove(pm.group);
     this.missionBeacon.parent?.remove(this.missionBeacon);
     this.pinBeacon.parent?.remove(this.pinBeacon);
     this.rogueCourier.group.parent?.remove(this.rogueCourier.group);

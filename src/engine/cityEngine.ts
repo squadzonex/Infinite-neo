@@ -12,6 +12,7 @@ import {
   CombatAndVehicleSystem,
   type CombatSnapshot,
   type DifficultyId,
+  type GrenadeType,
   type RadarBlip,
   type SpecialAbilityId,
   type VehicleClassId,
@@ -436,6 +437,12 @@ export class NeoMetropolisEngine {
       this.toggleVehicleFlight();
     } else if (e.code === 'KeyV' && !e.repeat && !this.isPhotoMode) {
       this.toggleCameraPerspective();
+    } else if (e.code === 'KeyE' && !e.repeat && !this.isPhotoMode) {
+      this.throwGrenade();
+    } else if (e.code === 'KeyT' && !e.repeat && !this.isPhotoMode) {
+      this.cycleGrenadeType();
+    } else if (e.code === 'KeyX' && !e.repeat && !this.isPhotoMode) {
+      this.triggerMelee();
     } else if (e.code === 'Tab') {
       e.preventDefault();
       if (!this.isPhotoMode) this.setWeaponWheelSlowMo(true);
@@ -900,6 +907,54 @@ export class NeoMetropolisEngine {
   public clearCustomPin() {
     this.audio.init();
     this.combat.clearCustomPin();
+    this.emitTelemetry();
+  }
+
+  public throwGrenade() {
+    this.audio.init();
+    this.combat.throwGrenade();
+    this.emitTelemetry();
+  }
+
+  public cycleGrenadeType() {
+    this.audio.init();
+    this.combat.cycleGrenadeType();
+    this.emitTelemetry();
+  }
+
+  public buyGrenade(kind: GrenadeType) {
+    this.audio.init();
+    this.combat.buyGrenade(kind);
+    this.emitTelemetry();
+  }
+
+  public triggerMelee() {
+    this.audio.init();
+    this.combat.triggerMelee();
+    this.emitTelemetry();
+  }
+
+  public buyProperty(id: string) {
+    this.audio.init();
+    this.combat.buyProperty(id);
+    this.emitTelemetry();
+  }
+
+  public saveCurrentVehicle() {
+    this.audio.init();
+    this.combat.saveCurrentVehicle();
+    this.emitTelemetry();
+  }
+
+  public summonSavedVehicle(slotIndex: number) {
+    this.audio.init();
+    this.combat.summonSavedVehicle(slotIndex, this.walkPos);
+    this.emitTelemetry();
+  }
+
+  public deleteSavedVehicle(slotIndex: number) {
+    this.audio.init();
+    this.combat.deleteSavedVehicle(slotIndex);
     this.emitTelemetry();
   }
 

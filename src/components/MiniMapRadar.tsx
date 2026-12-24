@@ -188,6 +188,19 @@ export function MiniMapRadar({
       } else if (blip.kind === 'briefcase') {
         ctx.fillStyle = '#facc15';
         ctx.fillRect(bx - 3.2, bz - 2.6, 6.4, 5.2);
+      } else if (blip.kind === 'property') {
+        ctx.fillStyle = blip.owned ? '#22c55e' : '#f59e0b';
+        ctx.strokeStyle = '#090d16';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(bx, bz - 4.2);
+        ctx.lineTo(bx + 3.8, bz - 0.8);
+        ctx.lineTo(bx + 3.8, bz + 3.6);
+        ctx.lineTo(bx - 3.8, bz + 3.6);
+        ctx.lineTo(bx - 3.8, bz - 0.8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
       } else if (blip.kind === 'vehicle') {
         ctx.fillStyle = '#38bdf8';
         ctx.fillRect(bx - 2.8, bz - 2.8, 5.6, 5.6);
