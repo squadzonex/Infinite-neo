@@ -255,8 +255,8 @@ export class NeoMetropolisEngine {
           Math.max(1, Math.floor(height * bloomScale))
         ),
         this.atmosphere.getBloomStrength(),
-        0.4,
-        0.92
+        0.32,
+        1.04
       );
       this.bloomPass.enabled = profile.enableBloom;
       this.composer.addPass(this.bloomPass);
@@ -1300,11 +1300,11 @@ export class NeoMetropolisEngine {
       // Stream infinite city chunks and snap local glow lights around player
       this.city.update(activePos.x, activePos.z);
       const chunkCount = this.city.getActiveChunkCount();
-      this.city.updateLocalLights(activePos);
 
       // Advance real-time day/night cycle & smoothly sync emissive windows/neon
       const sunMoved = this.atmosphere.update(delta, elapsed, activePos);
       const nightAmt = this.atmosphere.getNightAmount();
+      this.city.updateLocalLights(activePos, nightAmt);
       if (Math.abs(nightAmt - this.lastDaylightFactor) > 0.008) {
         this.lastDaylightFactor = nightAmt;
         this.materials.setDaylightFactor(nightAmt);

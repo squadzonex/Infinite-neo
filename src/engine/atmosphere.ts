@@ -82,8 +82,8 @@ const SKY_FRAGMENT_SHADER = `
     // Moon halo & disc (opposite sun at night)
     float moonDot = max(dot(dir, normalize(uMoonDir)), 0.0);
     float moonVis = smoothstep(-0.08, 0.08, uMoonDir.y) * smoothstep(-0.04, 0.08, dir.y);
-    float moonHalo = pow(moonDot, 18.0) * 0.14;
-    float moonDisc = smoothstep(0.9989, 0.9994, moonDot) * 1.25;
+    float moonHalo = pow(moonDot, 22.0) * 0.08;
+    float moonDisc = smoothstep(0.9989, 0.9994, moonDot) * 0.85;
     sky += vec3(0.76, 0.86, 1.0) * (moonHalo + moonDisc) * moonVis * (0.35 + 0.65 * uNightAmount);
 
     // Crisp procedural stars fading in cleanly after dusk
@@ -92,7 +92,7 @@ const SKY_FRAGMENT_SHADER = `
       float sHash = hash2(starGrid);
       if (sHash > 0.991) {
         float twinkle = 0.65 + 0.35 * sin(uTime * 1.9 + sHash * 90.0);
-        sky += vec3(0.86, 0.92, 1.0) * twinkle * uNightAmount * smoothstep(0.04, 0.28, dir.y) * 0.85;
+        sky += vec3(0.86, 0.92, 1.0) * twinkle * uNightAmount * smoothstep(0.04, 0.28, dir.y) * 0.72;
       }
     }
 
@@ -107,7 +107,7 @@ const SKY_FRAGMENT_SHADER = `
     }
 
     // Subtle city horizon bounce glow only at night
-    sky += vec3(0.03, 0.12, 0.22) * uNightAmount * pow(1.0 - abs(dir.y), 5.5);
+    sky += vec3(0.015, 0.06, 0.11) * uNightAmount * pow(1.0 - abs(dir.y), 5.5);
 
     gl_FragColor = vec4(sky, 1.0);
   }
@@ -132,14 +132,14 @@ const PAL_SUNSET_HEMI_SKY = new THREE.Color('#8e7a9e');
 const PAL_SUNSET_HEMI_GND = new THREE.Color('#4d3c34');
 const PAL_SUNSET_FOG = new THREE.Color('#b57c68');
 
-const PAL_NIGHT_ZENITH = new THREE.Color('#040a1a');
-const PAL_NIGHT_HORIZON = new THREE.Color('#0f213d');
-const PAL_NIGHT_CLOUD = new THREE.Color('#0c172b');
-const PAL_NIGHT_CLOUD_LIT = new THREE.Color('#224569');
-const PAL_NIGHT_MOON = new THREE.Color('#9ec4ff');
-const PAL_NIGHT_HEMI_SKY = new THREE.Color('#26486e');
-const PAL_NIGHT_HEMI_GND = new THREE.Color('#09111f');
-const PAL_NIGHT_FOG = new THREE.Color('#0c182b');
+const PAL_NIGHT_ZENITH = new THREE.Color('#030814');
+const PAL_NIGHT_HORIZON = new THREE.Color('#0b192e');
+const PAL_NIGHT_CLOUD = new THREE.Color('#0a1324');
+const PAL_NIGHT_CLOUD_LIT = new THREE.Color('#19334f');
+const PAL_NIGHT_MOON = new THREE.Color('#86b0f0');
+const PAL_NIGHT_HEMI_SKY = new THREE.Color('#1b3554');
+const PAL_NIGHT_HEMI_GND = new THREE.Color('#070d18');
+const PAL_NIGHT_FOG = new THREE.Color('#081120');
 
 const _zenith = new THREE.Color();
 const _horizon = new THREE.Color();
@@ -339,7 +339,7 @@ export class AtmosphereController {
 
     this.nightAmount = nightW;
     this.daylightGrade = THREE.MathUtils.lerp(1.0, 0.0, nightW);
-    this.bloomStrength = THREE.MathUtils.lerp(0.14, 0.56, nightW);
+    this.bloomStrength = THREE.MathUtils.lerp(0.10, 0.22, nightW);
 
     const mixPalette = (out: THREE.Color, day: THREE.Color, set: THREE.Color, nit: THREE.Color) => {
       out.setRGB(
@@ -413,10 +413,10 @@ export class AtmosphereController {
 
     this.hemiLight.color.copy(_hemiSky);
     this.hemiLight.groundColor.copy(_hemiGnd);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(1.04, 0.72, this.nightAmount);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(1.04, 0.52, this.nightAmount);
 
     this.keyLight.color.copy(_keyColor);
-    this.keyLight.intensity = THREE.MathUtils.lerp(2.75, 1.15, this.nightAmount);
+    this.keyLight.intensity = THREE.MathUtils.lerp(2.75, 0.58, this.nightAmount);
 
     const snapX = Math.round(cameraPos.x / 6) * 6;
     const snapZ = Math.round(cameraPos.z / 6) * 6;
@@ -424,10 +424,10 @@ export class AtmosphereController {
     this.keyLight.position.copy(_activeKeyDir).multiplyScalar(140).add(this.keyLight.target.position);
 
     this.fog.color.copy(_fogColor);
-    const baseDensity = THREE.MathUtils.lerp(0.0036, 0.0056, this.nightAmount);
+    const baseDensity = THREE.MathUtils.lerp(0.0036, 0.0054, this.nightAmount);
     this.fog.density = baseDensity * this.fogMultiplier * this.tierFogBoost;
 
-    this.renderer.toneMappingExposure = THREE.MathUtils.lerp(1.06, 1.16, this.nightAmount);
+    this.renderer.toneMappingExposure = THREE.MathUtils.lerp(1.04, 0.88, this.nightAmount);
 
     // Refresh PMREM reflection map gently (only when time advances >= ~0.85h)
     let hourDiff = Math.abs(this.timeOfDay - this.lastEnvHour);

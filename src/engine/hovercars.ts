@@ -116,7 +116,7 @@ export class HovercarTraffic {
     tlBar.rotateZ(Math.PI / 2);
     tlBar.translate(0, 0.16, -2.41);
     const sLightsGeo = mergePartsSafe([hlL, hlR, tlBar]);
-    const sLightsMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 2.1, 2.3) });
+    const sLightsMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.2, 1.0, 1.1) });
 
     const trailTex = createTrailGradientTexture();
     this.textures.push(trailTex);
@@ -130,7 +130,7 @@ export class HovercarTraffic {
       map: trailTex,
       color: 0xffffff,
       transparent: true,
-      opacity: 0.35,
+      opacity: 0.22,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
@@ -214,7 +214,7 @@ export class HovercarTraffic {
     mkHead.rotateZ(Math.PI / 2);
     mkHead.translate(0, -0.2, 4.08);
     const truckMarkerGeo = mergePartsSafe([mk1, mk2, mkHead]);
-    const truckMarkerMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.9, 2.0, 0.28) });
+    const truckMarkerMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.3, 0.92, 0.18) });
 
     this.truckBody = new THREE.InstancedMesh(truckGeo, truckMat, this.maxTrucks);
     this.truckMarker = new THREE.InstancedMesh(truckMarkerGeo, truckMarkerMat, this.maxTrucks);

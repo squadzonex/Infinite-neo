@@ -256,6 +256,7 @@ export class InfiniteCityManager {
   private allAnchors: LightAnchor[] = [];
   private lastLightUpdateX = Number.NaN;
   private lastLightUpdateZ = Number.NaN;
+  private lastLightNightScale = Number.NaN;
 
   constructor(
     scene: THREE.Scene,
@@ -661,7 +662,7 @@ export class InfiniteCityManager {
 
   private initLocalLightRig() {
     for (let i = 0; i < MAX_LOCAL_LIGHTS; i++) {
-      const light = new THREE.PointLight(0xffffff, 0, 32, 1.8);
+      const light = new THREE.PointLight(0xffffff, 0, 26, 2.0);
       light.castShadow = false;
       this.scene.add(light);
       this.localLights.push(light);
@@ -677,17 +678,20 @@ export class InfiniteCityManager {
     this.lastLightUpdateZ = Number.NaN;
   }
 
-  public updateLocalLights(playerPos: THREE.Vector3) {
+  public updateLocalLights(playerPos: THREE.Vector3, nightFactor = 1.0) {
     if (this.activeLocalLightCount <= 0 || this.allAnchors.length === 0) return;
 
+    const nightScale = 0.22 + 0.78 * THREE.MathUtils.clamp(nightFactor, 0, 1);
     if (
       Math.abs(playerPos.x - this.lastLightUpdateX) < 3 &&
-      Math.abs(playerPos.z - this.lastLightUpdateZ) < 3
+      Math.abs(playerPos.z - this.lastLightUpdateZ) < 3 &&
+      Math.abs(nightScale - this.lastLightNightScale) < 0.04
     ) {
       return;
     }
     this.lastLightUpdateX = playerPos.x;
     this.lastLightUpdateZ = playerPos.z;
+    this.lastLightNightScale = nightScale;
 
     const chosen: { anchor: LightAnchor; distSq: number }[] = [];
     for (let i = 0; i < this.allAnchors.length; i++) {
@@ -713,7 +717,7 @@ export class InfiniteCityManager {
         const fade = THREE.MathUtils.clamp(1.0 - Math.sqrt(distSq) / 72, 0.2, 1.0);
         light.position.set(anchor.x, anchor.y, anchor.z);
         light.color.setHex(anchor.colorHex);
-        light.intensity = anchor.intensity * fade;
+        light.intensity = anchor.intensity * fade * nightScale;
       } else {
         light.intensity = 0;
       }
@@ -1406,7 +1410,7 @@ export class InfiniteCityManager {
           y: 4.8,
           z: worldOffsetZ + lampLocalZ,
           colorHex: q === 0 ? 0xffd29a : 0x67e8f9,
-          intensity: 26,
+          intensity: 11,
         });
       }
 
@@ -2093,7 +2097,7 @@ export class InfiniteCityManager {
           y: 3.2,
           z: worldOffsetZ + qz,
           colorHex: neonHex[accentIdx],
-          intensity: 24,
+          intensity: 10,
         });
       }
 

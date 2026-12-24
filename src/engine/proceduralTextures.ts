@@ -850,7 +850,7 @@ export function createProceduralMaterials(
       roughnessMap: asphaltMaps.roughnessMap,
       roughness: 1.0,
       metalness: 0.08,
-      envMapIntensity: 1.25,
+      envMapIntensity: 0.78,
     });
     disposableMaterials.push(mat);
     return mat;
@@ -873,7 +873,7 @@ export function createProceduralMaterials(
     roughnessMap: swMaps.roughnessMap,
     roughness: 1.0,
     metalness: 0.06,
-    envMapIntensity: 1.15,
+    envMapIntensity: 0.72,
   });
   disposableMaterials.push(sidewalkMaterial);
 
@@ -979,8 +979,8 @@ export function createProceduralMaterials(
       metalness: 1.0,
       emissive: new THREE.Color(0xffffff),
       emissiveMap: f.emissiveMap,
-      emissiveIntensity: 1.35,
-      envMapIntensity: 1.55,
+      emissiveIntensity: 0.55,
+      envMapIntensity: 1.05,
     });
 
     // Optimized GLSL World-Space Parallax Interior Mapping Shader with 95m LOD cutoff
@@ -1049,7 +1049,7 @@ export function createProceduralMaterials(
              vec3 wallShade = roomTint * (0.28 + 0.55 * depthFade) * mix(0.26, 1.0, isLit);
              wallShade = mix(wallShade, wallShade * 0.38, isFloor);
              vec3 dayDepth = mix(vec3(0.08, 0.14, 0.20), wallShade * 0.42, 0.45 + 0.35 * ceilLight);
-             vec3 nightDepth = wallShade * (0.65 + 1.15 * ceilLight) * isLit;
+             vec3 nightDepth = wallShade * (0.36 + 0.45 * ceilLight) * isLit;
              vec3 interiorColor = mix(dayDepth, nightDepth, uNightAmount);
              // Slight 3D recessed darkening behind glass + volumetric interior glow
              diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.74, isGlassPane * vertMask * (1.0 - uNightAmount * 0.45));
@@ -1266,21 +1266,21 @@ export function createProceduralMaterials(
     emissiveMaterials,
     setDaylightFactor: (nightAmount: number) => {
       nightShaderState.nightAmount.value = nightAmount;
-      // Restrained emissive windows & neon in daylight, rich glow at night
-      const windowScale = THREE.MathUtils.lerp(0.08, 1.45, nightAmount);
+      // Restrained emissive windows & neon so night scenes stay crisp without glare
+      const windowScale = THREE.MathUtils.lerp(0.06, 0.68, nightAmount);
       for (const f of buildingFacades) {
         f.emissiveIntensity = windowScale;
       }
-      const neonScale = THREE.MathUtils.lerp(0.32, 2.85, nightAmount);
+      const neonScale = THREE.MathUtils.lerp(0.28, 1.12, nightAmount);
       emissiveMaterials.cyan.emissiveIntensity = neonScale;
-      emissiveMaterials.amber.emissiveIntensity = neonScale * 0.92;
-      emissiveMaterials.magenta.emissiveIntensity = neonScale * 0.85;
-      emissiveMaterials.warmWhite.emissiveIntensity = neonScale * 1.05;
-      radarDomeMaterial.emissiveIntensity = THREE.MathUtils.lerp(0.06, 0.52, nightAmount);
+      emissiveMaterials.amber.emissiveIntensity = neonScale * 0.90;
+      emissiveMaterials.magenta.emissiveIntensity = neonScale * 0.84;
+      emissiveMaterials.warmWhite.emissiveIntensity = neonScale * 0.88;
+      radarDomeMaterial.emissiveIntensity = THREE.MathUtils.lerp(0.05, 0.24, nightAmount);
 
-      lightShaftMaterial.opacity = THREE.MathUtils.lerp(0.0, 0.25, nightAmount);
-      glowPoolMaterial.opacity = THREE.MathUtils.lerp(0.0, 0.34, nightAmount);
-      const holoBright = THREE.MathUtils.lerp(0.75, 1.5, nightAmount);
+      lightShaftMaterial.opacity = THREE.MathUtils.lerp(0.0, 0.11, nightAmount);
+      glowPoolMaterial.opacity = THREE.MathUtils.lerp(0.0, 0.14, nightAmount);
+      const holoBright = THREE.MathUtils.lerp(0.72, 0.96, nightAmount);
       for (const hm of holoSignMaterials) {
         hm.color.setRGB(holoBright, holoBright, holoBright);
       }

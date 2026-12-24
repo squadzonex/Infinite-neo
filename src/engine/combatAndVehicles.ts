@@ -1811,7 +1811,7 @@ export class CombatAndVehicleSystem {
           new THREE.MeshStandardMaterial({
             color: 0xf59e0b,
             emissive: 0xd97706,
-            emissiveIntensity: 0.95,
+            emissiveIntensity: 0.65,
             roughness: 0.25,
             metalness: 0.1,
           })
@@ -1820,7 +1820,7 @@ export class CombatAndVehicleSystem {
           new THREE.MeshStandardMaterial({
             color: 0xf8fafc,
             emissive: 0xe2f0ff,
-            emissiveIntensity: 1.35,
+            emissiveIntensity: 0.82,
             roughness: 0.15,
             metalness: 0.05,
           })
@@ -1829,13 +1829,13 @@ export class CombatAndVehicleSystem {
           new THREE.MeshStandardMaterial({
             color: 0x991b1b,
             emissive: 0xdc2626,
-            emissiveIntensity: 1.55,
+            emissiveIntensity: 0.95,
             roughness: 0.2,
             metalness: 0.1,
           })
         ),
-        greenNavMat: this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 2.2, 0.55) })),
-        redNavMat: this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 0.2, 0.2) })),
+        greenNavMat: this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.2, 1.1, 0.4) })),
+        redNavMat: this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(1.1, 0.18, 0.18) })),
       };
     }
     const {
