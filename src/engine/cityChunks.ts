@@ -1274,12 +1274,16 @@ export class InfiniteCityManager {
     this.pushPlane(roadXBucket, 24, 16, -20, 0.01, 0, 1.5, 1);
     this.pushPlane(roadXBucket, 24, 16, 20, 0.01, 0, 1.5, 1);
 
-    // Crosswalk bars
+    // Crosswalk bars & center avenue lane dashes
     for (let s = -5.5; s <= 5.5; s += 2.2) {
       this.pushBox(warmWhiteBucket, 1.1, 0.02, 2.2, s, 0.02, -9.2);
       this.pushBox(warmWhiteBucket, 1.1, 0.02, 2.2, s, 0.02, 9.2);
       this.pushBox(warmWhiteBucket, 2.2, 0.02, 1.1, -9.2, 0.02, s);
       this.pushBox(warmWhiteBucket, 2.2, 0.02, 1.1, 9.2, 0.02, s);
+    }
+    for (const dPos of [-28, -22, -16, 16, 22, 28]) {
+      this.pushBox(amberBucket, 0.18, 0.02, 2.6, 0, 0.02, dPos);
+      this.pushBox(amberBucket, 2.6, 0.02, 0.18, dPos, 0.02, 0);
     }
 
     const quadrants: [number, number][] = [

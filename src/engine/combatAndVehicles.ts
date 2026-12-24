@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { InfiniteCityManager } from './cityChunks';
+import { PedestrianCrowd } from './pedestrians';
 import type { ProceduralAudioEngine, VehicleAudioClass } from './proceduralAudio';
 import {
   createAeroCanardGeo,
@@ -145,6 +146,28 @@ export const WEAPONS: WeaponDef[] = [
   { id: 2, name: 'Railgun Sniper', shortName: 'Railgun', fireRate: 0.92, damage: 95, color: '#c084fc', colorHex: 0xc084fc },
   { id: 3, name: 'Plasma Launcher', shortName: 'Plasma', fireRate: 0.78, damage: 78, color: '#4ade80', colorHex: 0x4ade80 },
 ];
+
+export const WEAPON_UPGRADE_COSTS = [0, 600, 1200] as const; // Lv1->2 = $600, Lv2->3 = $1200
+export const ARMOR_TIER_COSTS = [0, 500, 1000, 1800] as const;
+export const ARMOR_TIER_BONUSES = [0, 25, 55, 95] as const;
+
+export const GARAGE_PAINT_OPTIONS = [
+  { id: 'taxi', name: 'Kuning', hex: 0xe6a600, css: '#e6a600' },
+  { id: 'crimson', name: 'Merah', hex: 0xc92a2a, css: '#c92a2a' },
+  { id: 'cobalt', name: 'Biru', hex: 0x2563eb, css: '#2563eb' },
+  { id: 'emerald', name: 'Hijau', hex: 0x16a34a, css: '#16a34a' },
+  { id: 'stealth', name: 'Gelap', hex: 0x1f2937, css: '#334155' },
+  { id: 'silver', name: 'Perak', hex: 0xcbd5e1, css: '#cbd5e1' },
+] as const;
+
+export const VEHICLE_DELIVERY_COSTS: Record<VehicleClassId, number> = {
+  sedan: 250,
+  buggy: 350,
+  bike: 450,
+  interceptor: 750,
+  striker: 900,
+  tank: 1200,
+};
 
 export interface VehicleSpec {
   id: VehicleClassId;
@@ -296,7 +319,18 @@ export interface FloatingDamage {
 export interface RadarBlip {
   x: number;
   z: number;
-  kind: 'vehicle' | 'drone_patrol' | 'drone_aggro' | 'robot_patrol' | 'robot_aggro' | 'hp' | 'shield' | 'mission' | 'briefcase';
+  kind:
+    | 'vehicle'
+    | 'police'
+    | 'drone_patrol'
+    | 'drone_aggro'
+    | 'robot_patrol'
+    | 'robot_aggro'
+    | 'boss'
+    | 'hp'
+    | 'shield'
+    | 'mission'
+    | 'briefcase';
   policeCone?: boolean;
   yaw?: number;
 }
@@ -304,6 +338,9 @@ export interface RadarBlip {
 export interface CombatSnapshot {
   difficulty: DifficultyId;
   weaponId: WeaponId;
+  weaponLevels: [number, number, number, number];
+  armorTier: number;
+  vehicleColorHex: number;
   hp: number;
   maxHp: number;
   shield: number;
@@ -311,6 +348,7 @@ export interface CombatSnapshot {
   streak: number;
   isDead: boolean;
   activeVehicle: VehicleClassId | null;
+  vehicleFlightMode: boolean;
   vehicleSpeedKmh: number;
   vehicleAltitudeM: number;
   secondaryReady: number; // 0..1
@@ -328,6 +366,9 @@ export interface CombatSnapshot {
   wantedStars: number; // 0..5
   wantedEvading: boolean;
   wantedEvadePct: number; // 0..1
+  bossName: string | null;
+  bossHp: number;
+  bossMaxHp: number;
   specialId: SpecialAbilityId;
   specialEnergy: number; // 0..100
   specialActive: boolean;
@@ -356,7 +397,17 @@ interface PilotableVehicle {
   secondaryTimer: number;
   dashTimer: number;
   cruiseSpeed: number;
+  flightMode: boolean;
+  isTraffic?: boolean;
+  isPolice?: boolean;
+  trafficAxis: 'x' | 'z';
+  trafficDir: 1 | -1;
+  turnCooldown: number;
+  policeFireTimer: number;
   thrusterMat: THREE.MeshBasicMaterial;
+  primaryBodyMat?: THREE.MeshPhysicalMaterial;
+  policeStrobeL?: THREE.MeshBasicMaterial;
+  policeStrobeR?: THREE.MeshBasicMaterial;
   vtolFans: THREE.Object3D[];
   wheels: { steerPivot: THREE.Object3D; spinMesh: THREE.Object3D; isFront: boolean; radius: number }[];
   turretYawGroup: THREE.Group;
@@ -367,6 +418,7 @@ interface PilotableVehicle {
 
 interface EnemyDrone {
   active: boolean;
+  isGunship: boolean;
   group: THREE.Group;
   rotorGroup: THREE.Group;
   eyeMat: THREE.MeshBasicMaterial;
@@ -384,6 +436,7 @@ interface EnemyDrone {
 
 interface EnemyRobot {
   active: boolean;
+  tier: 'standard' | 'enforcer' | 'boss';
   group: THREE.Group;
   hipL: THREE.Group;
   hipR: THREE.Group;
@@ -391,6 +444,7 @@ interface EnemyRobot {
   armR: THREE.Group;
   headGroup: THREE.Group;
   visorMat: THREE.MeshBasicMaterial;
+  armorMat: THREE.MeshStandardMaterial;
   pos: THREE.Vector3;
   homeX: number;
   homeZ: number;
@@ -402,6 +456,7 @@ interface EnemyRobot {
   phase: 'patrol' | 'aggro';
   fireCooldown: number;
   stunTimer: number;
+  stompCooldown: number;
 }
 
 interface Projectile {
@@ -487,27 +542,54 @@ export class CombatAndVehicleSystem {
   // Shared Geometries & Materials (strict pool, zero runtime leak)
   private sharedGeos: THREE.BufferGeometry[] = [];
   private sharedMats: THREE.Material[] = [];
+  private geoCache = new Map<string, THREE.BufferGeometry>();
+  private commonVehMats: {
+    darkSteel: THREE.MeshStandardMaterial;
+    frameSteel: THREE.MeshStandardMaterial;
+    bedlinerMat: THREE.MeshStandardMaterial;
+    tireRubberMat: THREE.MeshStandardMaterial;
+    alloyMat: THREE.MeshStandardMaterial;
+    darkAlloyMat: THREE.MeshStandardMaterial;
+    chromeMat: THREE.MeshStandardMaterial;
+    brakeDiscMat: THREE.MeshStandardMaterial;
+    caliperRedMat: THREE.MeshStandardMaterial;
+    interiorMat: THREE.MeshStandardMaterial;
+    canopyMat: THREE.MeshPhysicalMaterial;
+    amberMat: THREE.MeshStandardMaterial;
+    ledMat: THREE.MeshStandardMaterial;
+    tailLedMat: THREE.MeshStandardMaterial;
+    greenNavMat: THREE.MeshBasicMaterial;
+    redNavMat: THREE.MeshBasicMaterial;
+  } | null = null;
 
-  // 4 First-Person 3D Viewmodel Weapons
+  // Walking Pedestrian Crowd
+  private pedestrians: PedestrianCrowd;
+
+  // 4 First-Person 3D Viewmodel Weapons + Upgrade Levels
   private weaponMount = new THREE.Group();
   private weaponModels: THREE.Group[] = [];
   private muzzleLight: THREE.Mesh;
   private muzzleTimer = 0;
   private activeWeapon: WeaponId = 0;
+  private weaponLevels: [number, number, number, number] = [1, 1, 1, 1];
+  private armorTier = 0;
+  private garageColorHex = 0xe6a600;
   private weaponCooldown = 0;
   private recoilKick = 0;
   private swayTime = 0;
   private isAds = false;
   private adsBlend = 0;
 
-  // 3 Pilotable Combat Vehicle Instances (spawn 4 around city, cycling nearest)
+  // Pilotable & Street-Traffic Combat Vehicle Instances
   private vehicles: PilotableVehicle[] = [];
   private activeVehicle: PilotableVehicle | null = null;
   private nearbyVehicle: PilotableVehicle | null = null;
 
-  // Pooled AI Drones & Ground Combat Robots
+  // Pooled AI Drones, Combat Robots & Titan Boss Mech
   private drones: EnemyDrone[] = [];
   private robots: EnemyRobot[] = [];
+  private bossMech!: EnemyRobot;
+  private bossSpawnCooldown = 0;
   private droneCap = MAX_DRONES;
   private robotCap = MAX_ROBOTS;
   private difficulty: DifficultyId = 'normal';
@@ -605,6 +687,9 @@ export class CombatAndVehicleSystem {
     this.missionBeacon = this.buildMissionBeacon();
     this.buildBriefcasePool();
     this.loadProgress();
+    this.maxShield = 100 + ARMOR_TIER_BONUSES[this.armorTier];
+    this.shield = this.maxShield;
+    this.pedestrians = new PedestrianCrowd(scene, initialDroneCap >= 12 ? 24 : 16);
     this.buildViewmodelWeapons();
     this.buildVehicles();
     this.buildDronePool();
@@ -623,6 +708,9 @@ export class CombatAndVehicleSystem {
         cash: number;
         missionsCompleted: number;
         stuntsCompleted: number;
+        weaponLevels: number[];
+        armorTier: number;
+        garageColorHex: number;
       }>;
       if (typeof parsed.cash === 'number' && Number.isFinite(parsed.cash)) {
         this.cash = Math.max(0, Math.round(parsed.cash));
@@ -632,6 +720,20 @@ export class CombatAndVehicleSystem {
       }
       if (typeof parsed.stuntsCompleted === 'number') {
         this.stuntsCompleted = Math.max(0, Math.round(parsed.stuntsCompleted));
+      }
+      if (Array.isArray(parsed.weaponLevels) && parsed.weaponLevels.length === 4) {
+        this.weaponLevels = [
+          THREE.MathUtils.clamp(Math.round(parsed.weaponLevels[0] ?? 1), 1, 3),
+          THREE.MathUtils.clamp(Math.round(parsed.weaponLevels[1] ?? 1), 1, 3),
+          THREE.MathUtils.clamp(Math.round(parsed.weaponLevels[2] ?? 1), 1, 3),
+          THREE.MathUtils.clamp(Math.round(parsed.weaponLevels[3] ?? 1), 1, 3),
+        ];
+      }
+      if (typeof parsed.armorTier === 'number') {
+        this.armorTier = THREE.MathUtils.clamp(Math.round(parsed.armorTier), 0, 3);
+      }
+      if (typeof parsed.garageColorHex === 'number') {
+        this.garageColorHex = parsed.garageColorHex;
       }
     } catch {
       // Ignore storage failures
@@ -646,6 +748,9 @@ export class CombatAndVehicleSystem {
           cash: this.cash,
           missionsCompleted: this.missionsCompleted,
           stuntsCompleted: this.stuntsCompleted,
+          weaponLevels: this.weaponLevels,
+          armorTier: this.armorTier,
+          garageColorHex: this.garageColorHex,
         })
       );
     } catch {
@@ -813,6 +918,11 @@ export class CombatAndVehicleSystem {
       this.robots[i].phase = 'patrol';
       this.robots[i].visorMat.color.setRGB(0.35, 2.2, 3.4);
     }
+    if (this.bossMech && this.bossMech.active) {
+      this.bossMech.active = false;
+      this.bossMech.group.visible = false;
+      this.bossMech.stunTimer = -2.0;
+    }
   }
 
   public setSpecialId(id: SpecialAbilityId) {
@@ -902,6 +1012,186 @@ export class CombatAndVehicleSystem {
     this.audio.playCashChime();
     this.clearWanted(true);
     return true;
+  }
+
+  public upgradeWeapon(id: WeaponId): boolean {
+    const curLv = this.weaponLevels[id];
+    if (curLv >= 3) {
+      this.showToast(`${WEAPONS[id].shortName} sudah level maksimal`, '#94a3b8', 1.6);
+      return false;
+    }
+    const cost = WEAPON_UPGRADE_COSTS[curLv];
+    if (this.cash < cost) {
+      this.showToast(`Uang kurang ($${cost} Upgrade)`, '#f87171', 1.8);
+      return false;
+    }
+    this.cash -= cost;
+    this.weaponLevels[id] = curLv + 1;
+    this.saveProgress();
+    this.audio.playCashChime();
+    this.showToast(`${WEAPONS[id].shortName} Lv.${curLv + 1} (-$${cost})`, WEAPONS[id].color, 2.2);
+    return true;
+  }
+
+  public upgradeArmorTier(): boolean {
+    if (this.armorTier >= 3) {
+      this.showToast('Armor sudah maksimal', '#94a3b8', 1.6);
+      return false;
+    }
+    const nextTier = this.armorTier + 1;
+    const cost = ARMOR_TIER_COSTS[nextTier];
+    if (this.cash < cost) {
+      this.showToast(`Uang kurang ($${cost} Armor Lv.${nextTier})`, '#f87171', 1.8);
+      return false;
+    }
+    this.cash -= cost;
+    this.armorTier = nextTier;
+    const baseMax = this.activeVehicle ? this.activeVehicle.spec.maxShield : 100;
+    this.maxShield = baseMax + ARMOR_TIER_BONUSES[this.armorTier];
+    this.shield = this.maxShield;
+    this.saveProgress();
+    this.audio.playCashChime();
+    this.showToast(`ARMOR LV.${nextTier} AKTIF (-$${cost})`, '#38bdf8', 2.4);
+    return true;
+  }
+
+  public buyVehicleColor(hex: number): boolean {
+    if (this.garageColorHex === hex && this.activeVehicle?.primaryBodyMat) {
+      this.activeVehicle.primaryBodyMat.color.setHex(hex);
+      return true;
+    }
+    const cost = 150;
+    if (this.cash < cost) {
+      this.showToast('Uang kurang ($150 Cat)', '#f87171', 1.8);
+      return false;
+    }
+    this.cash -= cost;
+    this.garageColorHex = hex;
+    if (this.activeVehicle?.primaryBodyMat) {
+      this.activeVehicle.primaryBodyMat.color.setHex(hex);
+    }
+    this.saveProgress();
+    this.audio.playCashChime();
+    this.showToast('WARNA GARASI DITERAPKAN (-$150)', '#facc15', 2.0);
+    return true;
+  }
+
+  public deliverVehicle(classId: VehicleClassId, playerWalkPos: THREE.Vector3): boolean {
+    const cost = VEHICLE_DELIVERY_COSTS[classId];
+    if (this.cash < cost) {
+      this.showToast(`Uang kurang ($${cost})`, '#f87171', 1.8);
+      return false;
+    }
+    // Pick a free unoccupied vehicle of the requested class (prefer non-police distant unit)
+    let chosen: PilotableVehicle | null = null;
+    for (const v of this.vehicles) {
+      if (v !== this.activeVehicle && v.id === classId && !v.isPolice) {
+        chosen = v;
+        break;
+      }
+    }
+    if (!chosen) {
+      const built = this.createVehicleMesh(classId, this.garageColorHex, false);
+      const spec = VEHICLE_SPECS[classId];
+      this.scene.add(built.group);
+      chosen = {
+        id: classId,
+        spec,
+        group: built.group,
+        pos: new THREE.Vector3(),
+        yaw: 0,
+        bank: 0,
+        pitch: 0,
+        speed: 0,
+        velX: 0,
+        velY: 0,
+        velZ: 0,
+        primaryTimer: 0,
+        secondaryTimer: 0,
+        dashTimer: 0,
+        cruiseSpeed: 0,
+        flightMode: classId !== 'sedan' && classId !== 'buggy',
+        trafficAxis: 'z',
+        trafficDir: 1,
+        turnCooldown: 0,
+        policeFireTimer: 0,
+        thrusterMat: built.thrusterMat,
+        primaryBodyMat: built.primaryBodyMat,
+        policeStrobeL: built.policeStrobeL,
+        policeStrobeR: built.policeStrobeR,
+        vtolFans: built.vtolFans,
+        wheels: built.wheels,
+        turretYawGroup: built.turretYawGroup,
+        turretPitchGroup: built.turretPitchGroup,
+        muzzleAnchors: built.muzzleAnchors,
+        trailMesh: built.trailMesh,
+      };
+      this.vehicles.push(chosen);
+    }
+
+    this.cash -= cost;
+    this.saveProgress();
+    const camDir = new THREE.Vector3();
+    this.camera.getWorldDirection(camDir);
+    camDir.y = 0;
+    if (camDir.lengthSq() < 0.01) camDir.set(0, 0, -1);
+    camDir.normalize();
+    const targetX = playerWalkPos.x + camDir.x * 8.5;
+    const targetZ = playerWalkPos.z + camDir.z * 8.5;
+    const surfY = this.city.getSurfaceHeight(targetX, targetZ, playerWalkPos.y, 1.5);
+    chosen.pos.set(targetX, surfY + chosen.spec.hoverY, targetZ);
+    this.city.resolveCollision(chosen.pos, chosen.spec.radius, 1.9);
+    chosen.yaw = Math.atan2(-camDir.x, -camDir.z) + Math.PI * 0.5;
+    chosen.speed = 0;
+    chosen.velX = 0;
+    chosen.velY = 0;
+    chosen.velZ = 0;
+    chosen.cruiseSpeed = 0;
+    chosen.flightMode = classId !== 'sedan' && classId !== 'buggy';
+    if (chosen.primaryBodyMat) {
+      chosen.primaryBodyMat.color.setHex(this.garageColorHex);
+    }
+    chosen.group.position.copy(chosen.pos);
+    chosen.group.rotation.set(0, chosen.yaw, 0, 'YXZ');
+    this.spawnRing(chosen.pos, 0x22d3ee, 6.5, 0.45);
+    this.audio.playCashChime();
+    this.showToast(`${chosen.spec.name} DIKIRIM (-$${cost})`, '#22d3ee', 2.4);
+    return true;
+  }
+
+  public toggleVehicleFlight(): boolean {
+    if (!this.activeVehicle || this.isDead) return false;
+    this.activeVehicle.flightMode = !this.activeVehicle.flightMode;
+    if (this.activeVehicle.flightMode && this.activeVehicle.velY < 2) {
+      this.activeVehicle.velY = 6.5;
+    }
+    this.audio.playPickup(false);
+    this.showToast(
+      this.activeVehicle.flightMode ? 'MODE TERBANG AKTIF' : 'MODE DARAT AKTIF',
+      this.activeVehicle.flightMode ? '#22d3ee' : '#facc15',
+      1.8
+    );
+    return this.activeVehicle.flightMode;
+  }
+
+  private getWeaponDamage(id: WeaponId): number {
+    const lv = this.weaponLevels[id];
+    const mult = lv === 3 ? 1.6 : lv === 2 ? 1.28 : 1.0;
+    return Math.round(WEAPONS[id].damage * mult);
+  }
+
+  private getWeaponFireRate(id: WeaponId): number {
+    const lv = this.weaponLevels[id];
+    const mult = lv === 3 ? 0.78 : lv === 2 ? 0.88 : 1.0;
+    return WEAPONS[id].fireRate * mult;
+  }
+
+  private cachedGeo(key: string, builder: () => THREE.BufferGeometry): THREE.BufferGeometry {
+    const existing = this.geoCache.get(key);
+    if (existing) return existing;
+    const built = this.trackGeo(builder());
+    this.geoCache.set(key, built);
+    return built;
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
@@ -1124,9 +1414,16 @@ export class CombatAndVehicleSystem {
     this.weaponMount.position.set(0.28, -0.24, -0.48);
   }
 
-  private createVehicleMesh(id: VehicleClassId): {
+  private createVehicleMesh(
+    id: VehicleClassId,
+    paintHexOverride?: number,
+    isPolice = false
+  ): {
     group: THREE.Group;
     thrusterMat: THREE.MeshBasicMaterial;
+    primaryBodyMat: THREE.MeshPhysicalMaterial;
+    policeStrobeL?: THREE.MeshBasicMaterial;
+    policeStrobeR?: THREE.MeshBasicMaterial;
     vtolFans: THREE.Object3D[];
     wheels: { steerPivot: THREE.Object3D; spinMesh: THREE.Object3D; isFront: boolean; radius: number }[];
     turretYawGroup: THREE.Group;
@@ -1139,77 +1436,77 @@ export class CombatAndVehicleSystem {
     const wheels: { steerPivot: THREE.Object3D; spinMesh: THREE.Object3D; isFront: boolean; radius: number }[] = [];
     const muzzleAnchors: THREE.Object3D[] = [];
 
-    // Shared automotive & aerospace PBR materials (balanced HDR colors so ACES never clips red into peach!)
-    const darkSteel = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x1e242c, roughness: 0.42, metalness: 0.82 })
-    );
-    const frameSteel = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x2c333d, roughness: 0.5, metalness: 0.72 })
-    );
-    const bedlinerMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x181b20, roughness: 0.86, metalness: 0.14 })
-    );
-    const tireRubberMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x15181c, roughness: 0.94, metalness: 0.05 })
-    );
-    const alloyMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xaab3be, roughness: 0.22, metalness: 0.94 })
-    );
-    const darkAlloyMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x454d58, roughness: 0.3, metalness: 0.88 })
-    );
-    const chromeMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xd7dee6, roughness: 0.14, metalness: 0.98 })
-    );
-    const brakeDiscMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.38, metalness: 0.9 })
-    );
-    const caliperRedMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.35, metalness: 0.45 })
-    );
-    const interiorMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x1f2226, roughness: 0.88, metalness: 0.06 })
-    );
-    const canopyMat = this.trackMat(
-      new THREE.MeshPhysicalMaterial({
-        color: 0x071320,
-        roughness: 0.06,
-        metalness: 0.78,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.04,
-      })
-    );
-    const amberMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xf59e0b,
-        emissive: 0xd97706,
-        emissiveIntensity: 0.95,
-        roughness: 0.25,
-        metalness: 0.1,
-      })
-    );
-    const ledMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xf8fafc,
-        emissive: 0xe2f0ff,
-        emissiveIntensity: 1.35,
-        roughness: 0.15,
-        metalness: 0.05,
-      })
-    );
-    // Crisp deep automotive crimson (stays rich red under ACES filmic tone-mapping!)
-    const tailLedMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x991b1b,
-        emissive: 0xdc2626,
-        emissiveIntensity: 1.55,
-        roughness: 0.2,
-        metalness: 0.1,
-      })
-    );
-    const greenNavMat = this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 2.2, 0.55) }));
-    const redNavMat = this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 0.2, 0.2) }));
-    const fanGeo = this.trackGeo(createDuctedFanGeo(0.56, 0.42));
+    if (!this.commonVehMats) {
+      this.commonVehMats = {
+        darkSteel: this.trackMat(new THREE.MeshStandardMaterial({ color: 0x1e242c, roughness: 0.42, metalness: 0.82 })),
+        frameSteel: this.trackMat(new THREE.MeshStandardMaterial({ color: 0x2c333d, roughness: 0.5, metalness: 0.72 })),
+        bedlinerMat: this.trackMat(new THREE.MeshStandardMaterial({ color: 0x181b20, roughness: 0.86, metalness: 0.14 })),
+        tireRubberMat: this.trackMat(new THREE.MeshStandardMaterial({ color: 0x15181c, roughness: 0.94, metalness: 0.05 })),
+        alloyMat: this.trackMat(new THREE.MeshStandardMaterial({ color: 0xaab3be, roughness: 0.22, metalness: 0.94 })),
+        darkAlloyMat: this.trackMat(new THREE.MeshStandardMaterial({ color: 0x454d58, roughness: 0.3, metalness: 0.88 })),
+        chromeMat: this.trackMat(new THREE.MeshStandardMaterial({ color: 0xd7dee6, roughness: 0.14, metalness: 0.98 })),
+        brakeDiscMat: this.trackMat(new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.38, metalness: 0.9 })),
+        caliperRedMat: this.trackMat(new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.35, metalness: 0.45 })),
+        interiorMat: this.trackMat(new THREE.MeshStandardMaterial({ color: 0x1f2226, roughness: 0.88, metalness: 0.06 })),
+        canopyMat: this.trackMat(
+          new THREE.MeshPhysicalMaterial({
+            color: 0x071320,
+            roughness: 0.06,
+            metalness: 0.78,
+            clearcoat: 1.0,
+            clearcoatRoughness: 0.04,
+          })
+        ),
+        amberMat: this.trackMat(
+          new THREE.MeshStandardMaterial({
+            color: 0xf59e0b,
+            emissive: 0xd97706,
+            emissiveIntensity: 0.95,
+            roughness: 0.25,
+            metalness: 0.1,
+          })
+        ),
+        ledMat: this.trackMat(
+          new THREE.MeshStandardMaterial({
+            color: 0xf8fafc,
+            emissive: 0xe2f0ff,
+            emissiveIntensity: 1.35,
+            roughness: 0.15,
+            metalness: 0.05,
+          })
+        ),
+        tailLedMat: this.trackMat(
+          new THREE.MeshStandardMaterial({
+            color: 0x991b1b,
+            emissive: 0xdc2626,
+            emissiveIntensity: 1.55,
+            roughness: 0.2,
+            metalness: 0.1,
+          })
+        ),
+        greenNavMat: this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 2.2, 0.55) })),
+        redNavMat: this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 0.2, 0.2) })),
+      };
+    }
+    const {
+      darkSteel,
+      frameSteel,
+      bedlinerMat,
+      tireRubberMat,
+      alloyMat,
+      darkAlloyMat,
+      chromeMat,
+      brakeDiscMat,
+      caliperRedMat,
+      interiorMat,
+      canopyMat,
+      amberMat,
+      ledMat,
+      tailLedMat,
+      greenNavMat,
+      redNavMat,
+    } = this.commonVehMats;
+    const fanGeo = this.cachedGeo('fan_056', () => createDuctedFanGeo(0.56, 0.42));
 
     const turretYawGroup = new THREE.Group();
     const turretPitchGroup = new THREE.Group();
@@ -1343,7 +1640,7 @@ export class CombatAndVehicleSystem {
       turretPitchGroup.add(tPod, shroud, barL, barR, mL, mR);
       group.add(turretYawGroup);
 
-      return { group, thrusterMat, vtolFans, wheels, turretYawGroup, turretPitchGroup, muzzleAnchors, trailMesh };
+      return { group, thrusterMat, primaryBodyMat: bodyMat, vtolFans, wheels, turretYawGroup, turretPitchGroup, muzzleAnchors, trailMesh };
     } else if (id === 'tank') {
       // === 2. HEAVY GUNSHIP / DROPSHIP (Armored layered fuselage, framed cockpit, wing rocket pods, 4 massive jet nacelles) ===
       const bodyMat = this.trackMat(
@@ -1457,7 +1754,7 @@ export class CombatAndVehicleSystem {
       turretPitchGroup.add(mantlet, cannon, recoilSleeve, muzzleRing, mTip);
       group.add(turretYawGroup);
 
-      return { group, thrusterMat, vtolFans, wheels, turretYawGroup, turretPitchGroup, muzzleAnchors };
+      return { group, thrusterMat, primaryBodyMat: bodyMat, vtolFans, wheels, turretYawGroup, turretPitchGroup, muzzleAnchors };
     } else if (id === 'bike') {
       // === 3. HOVER-SPEEDER BIKE (Gloss clearcoat superbike fairing, stitched saddle, digital dash, exhaust cans & framed hover-rings) ===
       const bodyMat = this.trackMat(
@@ -1563,99 +1860,116 @@ export class CombatAndVehicleSystem {
       turretPitchGroup.add(gHub, gL, gR, mL, mR);
       group.add(turretYawGroup);
 
-      return { group, thrusterMat, vtolFans, wheels, turretYawGroup, turretPitchGroup, muzzleAnchors, trailMesh };
+      return { group, thrusterMat, primaryBodyMat: bodyMat, vtolFans, wheels, turretYawGroup, turretPitchGroup, muzzleAnchors, trailMesh };
     } else if (id === 'sedan') {
-      // === 4. NEO-CAB SEDAN (Lofted 3D fastback taxi w/ exposed 360° cabin glass, real wheel wells, street tires, brake calipers & trim) ===
+      // === 4. NEO-CAB SEDAN / PATROL CRUISER (Lofted 3D fastback w/ exposed 360° cabin glass, wheel wells, street tires & cached geos) ===
+      const bodyColor = isPolice ? 0x162238 : (paintHexOverride ?? 0xe6a600);
       const bodyMat = this.trackMat(
         new THREE.MeshPhysicalMaterial({
-          color: 0xe6a600,
+          color: bodyColor,
           roughness: 0.2,
           metalness: 0.35,
           clearcoat: 0.95,
           clearcoatRoughness: 0.06,
         })
       );
+      const roofMat = isPolice
+        ? this.trackMat(new THREE.MeshPhysicalMaterial({ color: 0xe2e8f0, roughness: 0.2, metalness: 0.2, clearcoat: 0.9 }))
+        : bodyMat;
       const thrusterMat = this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(2.0, 1.65, 0.25) }));
 
-      // 1. Sculpted 3D lower body + exposed 360° greenhouse glass + body roof + black A/C pillars
-      const sedanGeos = createSportsSedanGeos();
-      const chassis = new THREE.Mesh(this.trackGeo(sedanGeos.body), bodyMat);
+      // 1. Sculpted 3D lower body + exposed 360° greenhouse glass + body roof + black A/C pillars (cached!)
+      if (!this.geoCache.has('sedan_body')) {
+        const sg = createSportsSedanGeos();
+        this.geoCache.set('sedan_body', this.trackGeo(sg.body));
+        this.geoCache.set('sedan_glass', this.trackGeo(sg.glass));
+        this.geoCache.set('sedan_roof', this.trackGeo(sg.roof));
+        this.geoCache.set('sedan_pillars', this.trackGeo(sg.pillars));
+      }
+      const chassis = new THREE.Mesh(this.geoCache.get('sedan_body')!, bodyMat);
       chassis.castShadow = true;
       chassis.receiveShadow = true;
-      const glass = new THREE.Mesh(this.trackGeo(sedanGeos.glass), canopyMat);
-      const roof = new THREE.Mesh(this.trackGeo(sedanGeos.roof), bodyMat);
+      const glass = new THREE.Mesh(this.geoCache.get('sedan_glass')!, canopyMat);
+      const roof = new THREE.Mesh(this.geoCache.get('sedan_roof')!, roofMat);
       roof.castShadow = true;
-      const pillars = new THREE.Mesh(this.trackGeo(sedanGeos.pillars), bedlinerMat);
-      const bPillarGeo = this.trackGeo(new THREE.BoxGeometry(0.05, 0.5, 0.11));
+      const pillars = new THREE.Mesh(this.geoCache.get('sedan_pillars')!, bedlinerMat);
+      const bPillarGeo = this.cachedGeo('sedan_bpillar', () => new THREE.BoxGeometry(0.05, 0.5, 0.11));
       for (const s of [-1, 1]) {
         const bp = new THREE.Mesh(bPillarGeo, bedlinerMat);
         bp.position.set(s * 0.67, 0.59, 0.16);
         bp.rotation.z = s * 0.25;
         group.add(bp);
       }
-      const sharkFin = new THREE.Mesh(this.trackGeo(new THREE.ConeGeometry(0.045, 0.15, 4)).rotateX(-0.45), bedlinerMat);
+      const sharkFin = new THREE.Mesh(
+        this.cachedGeo('sedan_fin', () => new THREE.ConeGeometry(0.045, 0.15, 4).rotateX(-0.45)),
+        bedlinerMat
+      );
       sharkFin.position.set(0, 0.96, 0.52);
       group.add(chassis, glass, roof, pillars, sharkFin);
 
-      // 2. Dark inner wheel-well liners + matte black lower aero kit (splitter, side skirts, rear diffuser & undertray)
-      const wellLinerGeo = this.trackGeo(new THREE.CylinderGeometry(0.49, 0.49, 0.34, 14)).rotateZ(Math.PI / 2);
+      // 2. Dark inner wheel-well liners + matte black lower aero kit
+      const wellLinerGeo = this.cachedGeo('sedan_well', () =>
+        new THREE.CylinderGeometry(0.49, 0.49, 0.34, 14).rotateZ(Math.PI / 2)
+      );
       for (const [wx, wz] of [[-0.68, -1.34], [0.68, -1.34], [-0.68, 1.34], [0.68, 1.34]] as [number, number][]) {
         const liner = new THREE.Mesh(wellLinerGeo, bedlinerMat);
         liner.position.set(wx, -0.22, wz);
         group.add(liner);
       }
-      const underTray = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.38, 0.08, 4.2)), bedlinerMat);
+      const underTray = new THREE.Mesh(this.cachedGeo('sedan_tray', () => new THREE.BoxGeometry(1.38, 0.08, 4.2)), bedlinerMat);
       underTray.position.set(0, -0.34, 0);
-      const splitter = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.52, 0.06, 0.34)), bedlinerMat);
+      const splitter = new THREE.Mesh(this.cachedGeo('sedan_split', () => new THREE.BoxGeometry(1.52, 0.06, 0.34)), bedlinerMat);
       splitter.position.set(0, -0.32, -2.32);
-      const skirtGeo = this.trackGeo(new THREE.BoxGeometry(0.12, 0.09, 1.56));
+      const skirtGeo = this.cachedGeo('sedan_skirt', () => new THREE.BoxGeometry(0.12, 0.09, 1.56));
       const skL = new THREE.Mesh(skirtGeo, bedlinerMat); skL.position.set(-0.84, -0.33, 0);
       const skR = skL.clone(); skR.position.x = 0.84;
-      const diffuser = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.32, 0.16, 0.18)), bedlinerMat);
+      const diffuser = new THREE.Mesh(this.cachedGeo('sedan_diff', () => new THREE.BoxGeometry(1.32, 0.16, 0.18)), bedlinerMat);
       diffuser.position.set(0, -0.25, 2.38);
       group.add(underTray, splitter, skL, skR, diffuser);
 
-      // 3. Front radiator grille, chrome emblem bar, fog lamps & LED headlights aligned to sculpted nose
-      const grille = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.94, 0.17, 0.08)), bedlinerMat);
+      // 3. Front radiator grille, chrome emblem bar, fog lamps & LED headlights
+      const grille = new THREE.Mesh(this.cachedGeo('sedan_grille', () => new THREE.BoxGeometry(0.94, 0.17, 0.08)), bedlinerMat);
       grille.position.set(0, -0.14, -2.41);
-      const grilleBar = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.86, 0.032, 0.04)), chromeMat);
+      const grilleBar = new THREE.Mesh(this.cachedGeo('sedan_gbar', () => new THREE.BoxGeometry(0.86, 0.032, 0.04)), chromeMat);
       grilleBar.position.set(0, -0.14, -2.44);
-      const fogGeo = this.trackGeo(new THREE.BoxGeometry(0.2, 0.055, 0.07));
+      const fogGeo = this.cachedGeo('sedan_fog', () => new THREE.BoxGeometry(0.2, 0.055, 0.07));
       const fogL = new THREE.Mesh(fogGeo, ledMat); fogL.position.set(-0.56, -0.22, -2.39);
       const fogR = fogL.clone(); fogR.position.x = 0.56;
       group.add(grille, grilleBar, fogL, fogR);
 
-      const hlHouseGeo = this.trackGeo(new THREE.BoxGeometry(0.38, 0.095, 0.1));
-      const hlLensGeo = this.trackGeo(new THREE.BoxGeometry(0.31, 0.055, 0.05));
+      const hlHouseGeo = this.cachedGeo('sedan_hlh', () => new THREE.BoxGeometry(0.38, 0.095, 0.1));
+      const hlLensGeo = this.cachedGeo('sedan_hll', () => new THREE.BoxGeometry(0.31, 0.055, 0.05));
+      const ambGeo = this.cachedGeo('sedan_amb', () => new THREE.BoxGeometry(0.08, 0.045, 0.05));
       for (const s of [-1, 1]) {
         const hh = new THREE.Mesh(hlHouseGeo, bedlinerMat); hh.position.set(s * 0.56, -0.02, -2.4);
         const hl = new THREE.Mesh(hlLensGeo, ledMat); hl.position.set(s * 0.56, -0.02, -2.44);
-        const amb = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.08, 0.045, 0.05)), amberMat);
+        const amb = new THREE.Mesh(ambGeo, amberMat);
         amb.position.set(s * 0.74, -0.01, -2.34);
         group.add(hh, hl, amb);
       }
 
-      // 4. Rear lip spoiler, crimson taillight bar & dual chrome exhaust tips aligned to trunk deck
-      const spoiler = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.42, 0.05, 0.22)), bedlinerMat);
+      // 4. Rear lip spoiler, crimson taillight bar & dual chrome exhaust tips
+      const spoiler = new THREE.Mesh(this.cachedGeo('sedan_spoil', () => new THREE.BoxGeometry(1.42, 0.05, 0.22)), bedlinerMat);
       spoiler.position.set(0, 0.37, 2.24);
       spoiler.rotation.x = 0.14;
-      const stanchionGeo = this.trackGeo(new THREE.BoxGeometry(0.065, 0.09, 0.14));
+      const stanchionGeo = this.cachedGeo('sedan_stan', () => new THREE.BoxGeometry(0.065, 0.09, 0.14));
       const stL = new THREE.Mesh(stanchionGeo, bedlinerMat); stL.position.set(-0.46, 0.32, 2.24);
       const stR = stL.clone(); stR.position.x = 0.46;
-      const tailHousing = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.38, 0.12, 0.07)), bedlinerMat);
+      const tailHousing = new THREE.Mesh(this.cachedGeo('sedan_th', () => new THREE.BoxGeometry(1.38, 0.12, 0.07)), bedlinerMat);
       tailHousing.position.set(0, 0.16, 2.41);
-      const tailBar = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.28, 0.065, 0.045)), tailLedMat);
+      const tailBar = new THREE.Mesh(this.cachedGeo('sedan_tb', () => new THREE.BoxGeometry(1.28, 0.065, 0.045)), tailLedMat);
       tailBar.position.set(0, 0.16, 2.44);
-      const tipGeo = this.trackGeo(new THREE.CylinderGeometry(0.052, 0.052, 0.2, 10)).rotateX(Math.PI / 2);
+      const tipGeo = this.cachedGeo('sedan_tip', () => new THREE.CylinderGeometry(0.052, 0.052, 0.2, 10).rotateX(Math.PI / 2));
       const tipL = new THREE.Mesh(tipGeo, chromeMat); tipL.position.set(-0.44, -0.24, 2.44);
       const tipR = tipL.clone(); tipR.position.x = 0.44;
       group.add(spoiler, stL, stR, tailHousing, tailBar, tipL, tipR);
 
       // 5. Wing mirrors & flush door handles
-      const mirShellGeo = this.trackGeo(new THREE.BoxGeometry(0.2, 0.09, 0.12));
-      const handleGeo = this.trackGeo(new THREE.BoxGeometry(0.04, 0.035, 0.16));
+      const mirShellGeo = this.cachedGeo('sedan_mir', () => new THREE.BoxGeometry(0.2, 0.09, 0.12));
+      const handleGeo = this.cachedGeo('sedan_hdl', () => new THREE.BoxGeometry(0.04, 0.035, 0.16));
+      const stalkGeo = this.cachedGeo('sedan_stalk', () => new THREE.BoxGeometry(0.11, 0.045, 0.05));
       for (const s of [-1, 1]) {
-        const stalk = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.11, 0.045, 0.05)), bedlinerMat);
+        const stalk = new THREE.Mesh(stalkGeo, bedlinerMat);
         stalk.position.set(s * 0.78, 0.36, -0.82);
         const mir = new THREE.Mesh(mirShellGeo, bodyMat);
         mir.position.set(s * 0.88, 0.39, -0.8);
@@ -1664,28 +1978,47 @@ export class CombatAndVehicleSystem {
         group.add(stalk, mir, hd);
       }
 
-      // 6. Low-profile beveled TAXI roof pod flush on roof crown
-      const taxiBase = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.68, 0.05, 0.24)), bedlinerMat);
-      taxiBase.position.set(0, 0.93, 0.08);
-      const taxiLens = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.58, 0.09, 0.18)), amberMat);
-      taxiLens.position.set(0, 0.99, 0.08);
-      group.add(taxiBase, taxiLens);
+      // 6. Roof pod: Red/Blue Police Strobe Lightbar when Police, or sleek TAXI roof pod for yellow cab
+      let policeStrobeL: THREE.MeshBasicMaterial | undefined;
+      let policeStrobeR: THREE.MeshBasicMaterial | undefined;
+      if (isPolice) {
+        const barBase = new THREE.Mesh(this.cachedGeo('pol_base', () => new THREE.BoxGeometry(0.96, 0.05, 0.24)), bedlinerMat);
+        barBase.position.set(0, 0.93, 0.08);
+        policeStrobeL = this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(2.8, 0.25, 0.25) }));
+        policeStrobeR = this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 1.1, 3.2) }));
+        const lLens = new THREE.Mesh(this.cachedGeo('pol_lens', () => new THREE.BoxGeometry(0.42, 0.085, 0.19)), policeStrobeL);
+        lLens.position.set(-0.24, 0.985, 0.08);
+        const rLens = new THREE.Mesh(this.cachedGeo('pol_lens', () => new THREE.BoxGeometry(0.42, 0.085, 0.19)), policeStrobeR);
+        rLens.position.set(0.24, 0.985, 0.08);
+        group.add(barBase, lLens, rLens);
+      } else if (bodyColor === 0xe6a600) {
+        const taxiBase = new THREE.Mesh(this.cachedGeo('taxi_base', () => new THREE.BoxGeometry(0.68, 0.05, 0.24)), bedlinerMat);
+        taxiBase.position.set(0, 0.93, 0.08);
+        const taxiLens = new THREE.Mesh(this.cachedGeo('taxi_lens', () => new THREE.BoxGeometry(0.58, 0.09, 0.18)), amberMat);
+        taxiLens.position.set(0, 0.99, 0.08);
+        group.add(taxiBase, taxiLens);
+      }
 
-      // Subtle underbody anti-grav hover discs (for flight mode)
-      const hoverRingGeo = this.trackGeo(new THREE.TorusGeometry(0.26, 0.032, 6, 12)).rotateX(Math.PI / 2);
+      // Underbody anti-grav hover discs (glow only when flight mode is active)
+      const hoverRingGeo = this.cachedGeo('sedan_hring', () => new THREE.TorusGeometry(0.26, 0.032, 6, 12).rotateX(Math.PI / 2));
       for (const [hx, hz] of [[-0.5, -1.2], [0.5, -1.2], [-0.5, 1.2], [0.5, 1.2]] as [number, number][]) {
         const hr = new THREE.Mesh(hoverRingGeo, thrusterMat);
         hr.position.set(hx, -0.39, hz);
         group.add(hr);
       }
 
-      // 7. 4 street tires + deep-dish 5-twin-spoke alloys + brake rotors & red calipers tucked cleanly in wheel wells
+      // 7. 4 street tires + deep-dish 5-twin-spoke alloys + brake rotors & red calipers
       const wheelRadius = 0.43;
-      const wheelParts = createWheelGeometry(wheelRadius, 0.3, 20, false);
-      const tireGeo = this.trackGeo(wheelParts.tire);
-      const rimGeo = this.trackGeo(wheelParts.rim);
-      const brakeGeo = this.trackGeo(wheelParts.brake);
-      const calGeo = this.trackGeo(new THREE.BoxGeometry(0.09, 0.14, 0.12));
+      if (!this.geoCache.has('sedan_tire')) {
+        const wp = createWheelGeometry(wheelRadius, 0.3, 20, false);
+        this.geoCache.set('sedan_tire', this.trackGeo(wp.tire));
+        this.geoCache.set('sedan_rim', this.trackGeo(wp.rim));
+        this.geoCache.set('sedan_brake', this.trackGeo(wp.brake));
+      }
+      const tireGeo = this.geoCache.get('sedan_tire')!;
+      const rimGeo = this.geoCache.get('sedan_rim')!;
+      const brakeGeo = this.geoCache.get('sedan_brake')!;
+      const calGeo = this.cachedGeo('sedan_cal', () => new THREE.BoxGeometry(0.09, 0.14, 0.12));
       for (const [wx, wz, isFront] of [
         [-0.88, -1.34, true],
         [0.88, -1.34, true],
@@ -1714,7 +2047,7 @@ export class CombatAndVehicleSystem {
       // Concealed twin cowl hood blasters (360° aim)
       turretYawGroup.position.set(0, 0.38, -0.96);
       turretPitchGroup.position.set(0, 0.04, 0);
-      const barGeo = this.trackGeo(new THREE.CylinderGeometry(0.028, 0.034, 0.84, 8)).rotateX(Math.PI / 2);
+      const barGeo = this.cachedGeo('sedan_gun', () => new THREE.CylinderGeometry(0.028, 0.034, 0.84, 8).rotateX(Math.PI / 2));
       const bL = new THREE.Mesh(barGeo, darkSteel); bL.position.set(-0.52, 0, -0.38);
       const bR = new THREE.Mesh(barGeo, darkSteel); bR.position.set(0.52, 0, -0.38);
       const mL = new THREE.Object3D(); mL.position.set(-0.52, 0, -0.82);
@@ -1723,12 +2056,23 @@ export class CombatAndVehicleSystem {
       turretPitchGroup.add(bL, bR, mL, mR);
       group.add(turretYawGroup);
 
-      return { group, thrusterMat, vtolFans, wheels, turretYawGroup, turretPitchGroup, muzzleAnchors };
+      return {
+        group,
+        thrusterMat,
+        primaryBodyMat: bodyMat,
+        policeStrobeL,
+        policeStrobeR,
+        vtolFans,
+        wheels,
+        turretYawGroup,
+        turretPitchGroup,
+        muzzleAnchors,
+      };
     } else if (id === 'buggy') {
       // === 5. STRIKE BUGGY (Armored tactical off-roader w/ lofted hood, open cabin interior, framed windshield, welded straight-strut rollcage, fender flares, A-arms + coilover shocks & treaded tires) ===
       const bodyMat = this.trackMat(
         new THREE.MeshPhysicalMaterial({
-          color: 0x4b5940,
+          color: paintHexOverride ?? 0x4b5940,
           roughness: 0.44,
           metalness: 0.26,
           clearcoat: 0.28,
@@ -1743,8 +2087,9 @@ export class CombatAndVehicleSystem {
       );
       const thrusterMat = this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 2.2, 0.9) }));
 
-      // 1. Open-cabin armored lower chassis tub (lofted tapered hood + side half-doors + recessed pickup cargo bed)
-      const hull = new THREE.Mesh(this.trackGeo(createTacticalBuggyHullGeo()), bodyMat);
+      // 1. Open-cabin armored lower chassis tub (cached across buggy spawns!)
+      const hullGeo = this.cachedGeo('buggy_hull', () => createTacticalBuggyHullGeo());
+      const hull = new THREE.Mesh(hullGeo, bodyMat);
       hull.castShadow = true;
       hull.receiveShadow = true;
       group.add(hull);
@@ -2032,7 +2377,7 @@ export class CombatAndVehicleSystem {
       turretPitchGroup.add(receiver, ammoBox, shieldC, shieldL, shieldR, barrel, muzzleBrake, mTip);
       group.add(turretYawGroup);
 
-      return { group, thrusterMat, vtolFans, wheels, turretYawGroup, turretPitchGroup, muzzleAnchors };
+      return { group, thrusterMat, primaryBodyMat: bodyMat, vtolFans, wheels, turretYawGroup, turretPitchGroup, muzzleAnchors };
     } else {
       // === 6. VALKYRIE SHUTTLE (Gloss pearl-white & metallic cobalt twin-boom spacecraft w/ intake cowlings, canards, landing skids & framed glass) ===
       const bodyMat = this.trackMat(
@@ -2158,32 +2503,51 @@ export class CombatAndVehicleSystem {
       turretPitchGroup.add(hub, cowling, lL, lR, mL, mR);
       group.add(turretYawGroup);
 
-      return { group, thrusterMat, vtolFans, wheels, turretYawGroup, turretPitchGroup, muzzleAnchors };
+      return { group, thrusterMat, primaryBodyMat: bodyMat, vtolFans, wheels, turretYawGroup, turretPitchGroup, muzzleAnchors };
     }
   }
 
   private buildVehicles() {
-    // 14 stealable vehicles spanning all 6 classes (first 6 right around spawn, 8 more patrolling streets infinitely!)
-    const spawns: { id: VehicleClassId; x: number; z: number; yaw: number; cruiseSpeed: number }[] = [
+    // Showcase vehicles around spawn + active lane-following civilian street traffic + 2 Police Patrol Cruisers
+    const spawns: {
+      id: VehicleClassId;
+      x: number;
+      z: number;
+      yaw: number;
+      cruiseSpeed: number;
+      paint?: number;
+      axis?: 'x' | 'z';
+      dir?: 1 | -1;
+      isPolice?: boolean;
+    }[] = [
       { id: 'interceptor', x: -3.8, z: 4.5, yaw: 0, cruiseSpeed: 0 },
       { id: 'tank', x: 4.5, z: -4.5, yaw: 0, cruiseSpeed: 0 },
       { id: 'bike', x: -4.2, z: 22.0, yaw: Math.PI, cruiseSpeed: 0 },
-      { id: 'sedan', x: 4.4, z: 12.5, yaw: 0, cruiseSpeed: 0 },
+      { id: 'sedan', x: 4.4, z: 12.5, yaw: 0, cruiseSpeed: 0, paint: 0xe6a600 },
       { id: 'buggy', x: -12.5, z: 1.5, yaw: Math.PI / 2, cruiseSpeed: 0 },
       { id: 'striker', x: 14.5, z: -2.0, yaw: -Math.PI / 2, cruiseSpeed: 0 },
-      { id: 'sedan', x: 0, z: -42, yaw: 0, cruiseSpeed: 7.5 },
-      { id: 'buggy', x: 64, z: 12, yaw: Math.PI, cruiseSpeed: 8.5 },
-      { id: 'bike', x: -64, z: -18, yaw: 0, cruiseSpeed: 10.5 },
-      { id: 'striker', x: 26, z: 64, yaw: Math.PI / 2, cruiseSpeed: 7.0 },
-      { id: 'sedan', x: -24, z: -64, yaw: -Math.PI / 2, cruiseSpeed: 7.8 },
+      // Active lane-following street traffic on 64m avenues
+      { id: 'sedan', x: -4.2, z: -38, yaw: Math.PI, cruiseSpeed: 9.2, paint: 0xc92a2a, axis: 'z', dir: 1 },
+      { id: 'sedan', x: 4.2, z: 42, yaw: 0, cruiseSpeed: 10.2, paint: 0x2563eb, axis: 'z', dir: -1 },
+      { id: 'sedan', x: 64 - 4.2, z: -28, yaw: Math.PI, cruiseSpeed: 9.5, paint: 0xcbd5e1, axis: 'z', dir: 1 },
+      { id: 'sedan', x: -64 + 4.2, z: 24, yaw: 0, cruiseSpeed: 8.8, paint: 0x16a34a, axis: 'z', dir: -1 },
+      { id: 'sedan', x: -24, z: -64 + 4.2, yaw: -Math.PI / 2, cruiseSpeed: 9.4, paint: 0x1f2937, axis: 'x', dir: 1 },
+      { id: 'sedan', x: 28, z: 64 - 4.2, yaw: Math.PI / 2, cruiseSpeed: 9.8, paint: 0xe6a600, axis: 'x', dir: -1 },
+      { id: 'buggy', x: 64 + 4.2, z: 14, yaw: 0, cruiseSpeed: 8.5, paint: 0x4b5940, axis: 'z', dir: -1 },
+      { id: 'buggy', x: -20, z: 64 + 4.2, yaw: -Math.PI / 2, cruiseSpeed: 8.2, paint: 0x7c2d12, axis: 'x', dir: 1 },
+      { id: 'bike', x: -64 - 4.2, z: -18, yaw: Math.PI, cruiseSpeed: 11.5, axis: 'z', dir: 1 },
+      { id: 'bike', x: 34, z: -4.2, yaw: Math.PI / 2, cruiseSpeed: 11.0, axis: 'x', dir: -1 },
+      { id: 'striker', x: 26, z: 64 - 4.2, yaw: Math.PI / 2, cruiseSpeed: 8.0, axis: 'x', dir: -1 },
       { id: 'interceptor', x: 64, z: -48, yaw: 0, cruiseSpeed: 0 },
       { id: 'tank', x: -64, z: 48, yaw: Math.PI / 2, cruiseSpeed: 0 },
-      { id: 'buggy', x: 12, z: 96, yaw: Math.PI, cruiseSpeed: 6.5 },
+      // 2 Police Patrol Cruisers patrolling streets (pursue player actively at 1★+)
+      { id: 'sedan', x: 64 + 4.2, z: -56, yaw: 0, cruiseSpeed: 9.8, isPolice: true, axis: 'z', dir: -1 },
+      { id: 'sedan', x: -46, z: -64 - 4.2, yaw: Math.PI / 2, cruiseSpeed: 9.8, isPolice: true, axis: 'x', dir: -1 },
     ];
 
     for (const sp of spawns) {
       const spec = VEHICLE_SPECS[sp.id];
-      const built = this.createVehicleMesh(sp.id);
+      const built = this.createVehicleMesh(sp.id, sp.paint, !!sp.isPolice);
       built.group.position.set(sp.x, spec.hoverY, sp.z);
       built.group.rotation.y = sp.yaw;
       this.scene.add(built.group);
@@ -2203,7 +2567,17 @@ export class CombatAndVehicleSystem {
         secondaryTimer: 0,
         dashTimer: 0,
         cruiseSpeed: sp.cruiseSpeed,
+        flightMode: sp.id !== 'sedan' && sp.id !== 'buggy',
+        isTraffic: sp.cruiseSpeed > 0 && !sp.isPolice,
+        isPolice: !!sp.isPolice,
+        trafficAxis: sp.axis ?? 'z',
+        trafficDir: sp.dir ?? 1,
+        turnCooldown: 0,
+        policeFireTimer: 1.5,
         thrusterMat: built.thrusterMat,
+        primaryBodyMat: built.primaryBodyMat,
+        policeStrobeL: built.policeStrobeL,
+        policeStrobeR: built.policeStrobeR,
         vtolFans: built.vtolFans,
         wheels: built.wheels,
         turretYawGroup: built.turretYawGroup,
@@ -2217,17 +2591,21 @@ export class CombatAndVehicleSystem {
   private relocateVehicleAhead(v: PilotableVehicle, center: THREE.Vector3) {
     const useNS = Math.random() < 0.5;
     const roadSnap = Math.round(((useNS ? center.x : center.z) + (Math.random() - 0.5) * 140) / 64) * 64;
-    const laneOffset = Math.random() < 0.5 ? -4.2 : 4.2;
-    const aheadDist = 52 + Math.random() * 88;
-    const dir = Math.random() < 0.5 ? 1 : -1;
+    const dir: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
+    const laneOffset = dir > 0 ? -4.2 : 4.2;
+    const aheadDist = 52 + Math.random() * 78;
     const nx = useNS ? roadSnap + laneOffset : center.x + dir * aheadDist;
     const nz = useNS ? center.z + dir * aheadDist : roadSnap + laneOffset;
+    v.trafficAxis = useNS ? 'z' : 'x';
+    v.trafficDir = dir;
     v.pos.set(nx, v.spec.hoverY, nz);
     v.yaw = useNS ? (dir > 0 ? Math.PI : 0) : dir > 0 ? -Math.PI / 2 : Math.PI / 2;
     v.speed = 0;
     v.velX = 0;
     v.velY = 0;
     v.velZ = 0;
+    v.turnCooldown = 2.0;
+    v.flightMode = v.id !== 'sedan' && v.id !== 'buggy';
     v.group.position.copy(v.pos);
     v.group.rotation.set(0, v.yaw, 0, 'YXZ');
   }
@@ -2241,13 +2619,17 @@ export class CombatAndVehicleSystem {
     const bodyMat = this.trackMat(
       new THREE.MeshStandardMaterial({ color: 0x262f3b, roughness: 0.34, metalness: 0.86 })
     );
+    const gunshipMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x172033, roughness: 0.28, metalness: 0.9 })
+    );
     const rotorMat = this.trackMat(
       new THREE.MeshStandardMaterial({ color: 0x11161c, roughness: 0.5, metalness: 0.65, transparent: true, opacity: 0.72 })
     );
 
     for (let i = 0; i < MAX_DRONES; i++) {
+      const isGunship = i >= MAX_DRONES - 4;
       const group = new THREE.Group();
-      const body = new THREE.Mesh(bodyGeo, bodyMat);
+      const body = new THREE.Mesh(bodyGeo, isGunship ? gunshipMat : bodyMat);
       body.castShadow = true;
       const rotorGroup = new THREE.Group();
       for (let r = 0; r < 4; r++) {
@@ -2260,11 +2642,13 @@ export class CombatAndVehicleSystem {
       const eye = new THREE.Mesh(eyeGeo, eyeMat);
       eye.position.set(0, -0.05, 0.62);
       group.add(body, rotorGroup, eye);
+      if (isGunship) group.scale.setScalar(1.42);
       group.visible = false;
       this.scene.add(group);
 
       this.drones.push({
         active: false,
+        isGunship,
         group,
         rotorGroup,
         eyeMat,
@@ -2272,8 +2656,8 @@ export class CombatAndVehicleSystem {
         homeX: 0,
         homeZ: 0,
         patrolAngle: (i / MAX_DRONES) * Math.PI * 2,
-        hp: 85,
-        maxHp: 85,
+        hp: isGunship ? 175 : 85,
+        maxHp: isGunship ? 175 : 85,
         phase: 'patrol',
         fireCooldown: 1.5,
         stunTimer: 0,
@@ -2316,61 +2700,69 @@ export class CombatAndVehicleSystem {
     const gunGeo = this.trackGeo(new THREE.CylinderGeometry(0.045, 0.06, 0.72, 8));
     gunGeo.rotateX(Math.PI / 2);
 
-    for (let i = 0; i < MAX_ROBOTS; i++) {
+    for (let i = 0; i <= MAX_ROBOTS; i++) {
       const group = new THREE.Group();
       const visorMat = this.trackMat(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 2.2, 3.4) }));
+
+      const isBossSlot = i === MAX_ROBOTS;
+      const slotArmorMat = isBossSlot
+        ? this.trackMat(new THREE.MeshStandardMaterial({ color: 0x1e222b, roughness: 0.3, metalness: 0.88 }))
+        : this.trackMat(new THREE.MeshStandardMaterial({ color: 0x3a4654, roughness: 0.38, metalness: 0.78 }));
+      const slotAccent = isBossSlot
+        ? this.trackMat(new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.32, metalness: 0.55 }))
+        : accentMat;
 
       // Grounded humanoid torso & reactor pack (pivot at ground y = 0)
       const pelvis = new THREE.Mesh(pelvisGeo, jointMat);
       pelvis.position.set(0, 1.15, 0);
-      const abdomen = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.24, 0.2, 0.26, 8)), jointMat);
+      const abdomen = new THREE.Mesh(this.cachedGeo('rob_abd', () => new THREE.CylinderGeometry(0.24, 0.2, 0.26, 8)), jointMat);
       abdomen.position.set(0, 1.36, 0);
-      const chest = new THREE.Mesh(chestGeo, armorMat);
+      const chest = new THREE.Mesh(chestGeo, slotArmorMat);
       chest.position.set(0, 1.78, 0);
       chest.castShadow = true;
-      const chestTrim = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.54, 0.12, 0.12)), accentMat);
+      const chestTrim = new THREE.Mesh(this.cachedGeo('rob_trim', () => new THREE.BoxGeometry(0.54, 0.12, 0.12)), slotAccent);
       chestTrim.position.set(0, 1.96, 0.32);
 
       // Angled reactor backpack with dual exhaust vents
       const pack = new THREE.Mesh(packGeo, jointMat);
       pack.position.set(0, 1.78, -0.34);
-      const core = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.1, 8, 6)), visorMat);
+      const core = new THREE.Mesh(this.cachedGeo('rob_core', () => new THREE.SphereGeometry(0.1, 8, 6)), visorMat);
       core.position.set(0, 1.8, -0.47);
-      const ventL = new THREE.Mesh(ventGeo, armorMat); ventL.position.set(-0.15, 2.08, -0.34);
-      const ventR = new THREE.Mesh(ventGeo, armorMat); ventR.position.set(0.15, 2.08, -0.34);
+      const ventL = new THREE.Mesh(ventGeo, slotArmorMat); ventL.position.set(-0.15, 2.08, -0.34);
+      const ventR = new THREE.Mesh(ventGeo, slotArmorMat); ventR.position.set(0.15, 2.08, -0.34);
 
       // Neck collar & angular tactical helmet with recessed visor
       const neck = new THREE.Mesh(neckGeo, jointMat);
       neck.position.set(0, 2.24, 0);
       const headGroup = new THREE.Group();
       headGroup.position.set(0, 2.4, 0);
-      const head = new THREE.Mesh(helmetGeo, armorMat);
+      const head = new THREE.Mesh(helmetGeo, slotArmorMat);
       head.castShadow = true;
       const visor = new THREE.Mesh(visorGeo, visorMat);
       visor.position.set(0, 0.01, 0.19);
-      const antenna = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.012, 0.018, 0.26, 6)), accentMat);
+      const antenna = new THREE.Mesh(this.cachedGeo('rob_ant', () => new THREE.CylinderGeometry(0.012, 0.018, 0.26, 6)), slotAccent);
       antenna.position.set(0.15, 0.2, -0.06);
       headGroup.add(head, visor, antenna);
 
-      // Full segmented articulated legs (thigh + knee + contoured shin + armored boot flush at y=0)
+      // Full segmented articulated legs
       const makeLeg = (side: number) => {
         const hip = new THREE.Group();
         hip.position.set(side * 0.24, 1.12, 0);
         const hipBall = new THREE.Mesh(hipBallGeo, jointMat);
         const thigh = new THREE.Mesh(thighGeo, jointMat);
         thigh.position.set(0, -0.26, 0);
-        const thighArmor = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.17, 0.34, 0.22)), armorMat);
+        const thighArmor = new THREE.Mesh(this.cachedGeo('rob_thigha', () => new THREE.BoxGeometry(0.17, 0.34, 0.22)), slotArmorMat);
         thighArmor.position.set(0, -0.26, 0.03);
-        const knee = new THREE.Mesh(kneeGeo, accentMat);
+        const knee = new THREE.Mesh(kneeGeo, slotAccent);
         knee.position.set(0, -0.52, 0.08);
-        const shin = new THREE.Mesh(shinGeo, armorMat);
+        const shin = new THREE.Mesh(shinGeo, slotArmorMat);
         shin.position.set(0, -0.79, 0);
         shin.castShadow = true;
-        const shinPlate = new THREE.Mesh(shinPlateGeo, accentMat);
+        const shinPlate = new THREE.Mesh(shinPlateGeo, slotAccent);
         shinPlate.position.set(0, -0.76, 0.12);
         const foot = new THREE.Mesh(footGeo, jointMat);
         foot.position.set(0, -1.06, 0.09);
-        const toe = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.22, 0.08, 0.18)), accentMat);
+        const toe = new THREE.Mesh(this.cachedGeo('rob_toe', () => new THREE.BoxGeometry(0.22, 0.08, 0.18)), slotAccent);
         toe.position.set(0, -1.07, 0.26);
         hip.add(hipBall, thigh, thighArmor, knee, shin, shinPlate, foot, toe);
         return hip;
@@ -2378,23 +2770,23 @@ export class CombatAndVehicleSystem {
       const hipL = makeLeg(-1);
       const hipR = makeLeg(1);
 
-      // Full segmented arms (pauldron + upper arm + elbow + forearm + tactical plasma rifle)
+      // Full segmented arms
       const makeArm = (side: number) => {
         const arm = new THREE.Group();
         arm.position.set(side * 0.58, 2.02, 0);
-        const sh = new THREE.Mesh(pauldronGeo, accentMat);
+        const sh = new THREE.Mesh(pauldronGeo, slotAccent);
         sh.castShadow = true;
         const uArm = new THREE.Mesh(upperArmGeo, jointMat);
         uArm.position.set(0, -0.22, 0.04);
         uArm.rotation.x = 0.28;
-        const elbow = new THREE.Mesh(elbowGeo, armorMat);
+        const elbow = new THREE.Mesh(elbowGeo, slotArmorMat);
         elbow.position.set(0, -0.38, 0.1);
-        const fArm = new THREE.Mesh(forearmGeo, armorMat);
+        const fArm = new THREE.Mesh(forearmGeo, slotArmorMat);
         fArm.position.set(0, -0.44, 0.28);
         fArm.rotation.x = Math.PI / 2 - 0.12;
         const gun = new THREE.Mesh(gunGeo, jointMat);
         gun.position.set(0, -0.44, 0.56);
-        const muzzleGlow = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.036, 6, 6)), visorMat);
+        const muzzleGlow = new THREE.Mesh(this.cachedGeo('rob_muz', () => new THREE.SphereGeometry(0.036, 6, 6)), visorMat);
         muzzleGlow.position.set(0, -0.44, 0.93);
         arm.add(sh, uArm, elbow, fArm, gun, muzzleGlow);
         return arm;
@@ -2403,11 +2795,15 @@ export class CombatAndVehicleSystem {
       const armR = makeArm(1);
 
       group.add(pelvis, abdomen, chest, chestTrim, pack, core, ventL, ventR, neck, headGroup, hipL, hipR, armL, armR);
+      if (isBossSlot) {
+        group.scale.setScalar(1.75);
+      }
       group.visible = false;
       this.scene.add(group);
 
-      this.robots.push({
+      const entry: EnemyRobot = {
         active: false,
+        tier: isBossSlot ? 'boss' : 'standard',
         group,
         hipL,
         hipR,
@@ -2415,18 +2811,25 @@ export class CombatAndVehicleSystem {
         armR,
         headGroup,
         visorMat,
+        armorMat: slotArmorMat,
         pos: new THREE.Vector3(),
         homeX: 0,
         homeZ: 0,
-        patrolAngle: (i / MAX_ROBOTS) * Math.PI * 2,
+        patrolAngle: ((i % MAX_ROBOTS) / MAX_ROBOTS) * Math.PI * 2,
         stridePhase: i * 0.85,
         yaw: 0,
-        hp: 135,
-        maxHp: 135,
+        hp: isBossSlot ? 900 : 135,
+        maxHp: isBossSlot ? 900 : 135,
         phase: 'patrol',
         fireCooldown: 1.4,
         stunTimer: 0,
-      });
+        stompCooldown: 0,
+      };
+      if (isBossSlot) {
+        this.bossMech = entry;
+      } else {
+        this.robots.push(entry);
+      }
     }
   }
 
@@ -2568,12 +2971,13 @@ export class CombatAndVehicleSystem {
     d.homeX = rx;
     d.homeZ = rz;
     d.pos.set(rx, 4.2 + Math.random() * 4.5, rz);
-    d.maxHp = Math.round(85 * diff.enemyHpMult);
+    const gunshipBoost = d.isGunship && this.wantedStars >= 4;
+    d.maxHp = Math.round((gunshipBoost ? 175 : 85) * diff.enemyHpMult);
     d.hp = d.maxHp;
-    d.phase = 'patrol';
+    d.phase = this.wantedStars >= 1 ? 'aggro' : 'patrol';
     d.stunTimer = 0;
     d.fireCooldown = (1.2 + Math.random() * 1.4) * diff.fireIntervalMult;
-    d.eyeMat.color.setRGB(0.25, 2.2, 3.6); // Blue patrol
+    d.eyeMat.color.setRGB(this.wantedStars >= 1 ? 3.6 : 0.25, this.wantedStars >= 1 ? 0.24 : 2.2, this.wantedStars >= 1 ? 0.28 : 3.6);
     d.group.position.copy(d.pos);
     d.group.visible = true;
   }
@@ -2587,18 +2991,46 @@ export class CombatAndVehicleSystem {
     const rx = useNS ? roadSnap + (Math.random() < 0.5 ? -6.2 : 6.2) : center.x + Math.cos(laneAngle) * dist;
     const rz = useNS ? center.z + Math.sin(laneAngle) * dist : roadSnap + (Math.random() < 0.5 ? -6.2 : 6.2);
     const groundY = this.city.getSurfaceHeight(rx, rz, 0, 1.0);
+    const isEnforcer = this.wantedStars >= 3 && seedIdx % 2 === 1;
+    r.tier = isEnforcer ? 'enforcer' : 'standard';
+    r.armorMat.color.setHex(isEnforcer ? 0x6b1d2f : 0x3a4654);
+    r.group.scale.setScalar(isEnforcer ? 1.22 : 1.0);
     r.active = true;
     r.homeX = rx;
     r.homeZ = rz;
     r.pos.set(rx, groundY, rz);
-    r.maxHp = Math.round(135 * diff.enemyHpMult);
+    r.maxHp = Math.round((isEnforcer ? 235 : 135) * diff.enemyHpMult);
     r.hp = r.maxHp;
-    r.phase = 'patrol';
+    r.phase = this.wantedStars >= 1 ? 'aggro' : 'patrol';
     r.stunTimer = 0;
     r.fireCooldown = (1.35 + Math.random() * 1.0) * diff.fireIntervalMult;
-    r.visorMat.color.setRGB(0.35, 2.2, 3.4);
+    r.visorMat.color.setRGB(this.wantedStars >= 1 ? 3.6 : 0.35, this.wantedStars >= 1 ? 0.35 : 2.2, this.wantedStars >= 1 ? 0.15 : 3.4);
     r.group.position.copy(r.pos);
     r.group.visible = true;
+  }
+
+  private spawnBossMech(center: THREE.Vector3) {
+    const boss = this.bossMech;
+    if (!boss || boss.active) return;
+    const diff = DIFFICULTY_CONFIGS[this.difficulty];
+    const ang = Math.random() * Math.PI * 2;
+    const rx = this.snapRoadCoord(center.x + Math.cos(ang) * 44);
+    const rz = this.snapRoadCoord(center.z + Math.sin(ang) * 44);
+    const groundY = this.city.getSurfaceHeight(rx, rz, 0, 1.2);
+    boss.active = true;
+    boss.tier = 'boss';
+    boss.pos.set(rx, groundY, rz);
+    boss.maxHp = Math.round(900 * diff.enemyHpMult);
+    boss.hp = boss.maxHp;
+    boss.phase = 'aggro';
+    boss.stunTimer = 0;
+    boss.stompCooldown = 2.5;
+    boss.fireCooldown = 1.6;
+    boss.visorMat.color.setRGB(3.8, 0.25, 0.25);
+    boss.group.position.copy(boss.pos);
+    boss.group.visible = true;
+    this.spawnRing(boss.pos, 0xef4444, 10, 0.55);
+    this.showToast('PERINGATAN: TITAN BOSS MECH TIBA!', '#ef4444', 3.4);
   }
 
   public setDifficulty(id: DifficultyId) {
@@ -2612,7 +3044,8 @@ export class CombatAndVehicleSystem {
         d.active = false;
         d.group.visible = false;
       } else {
-        d.maxHp = Math.round(85 * diff.enemyHpMult);
+        const gunshipBoost = d.isGunship && this.wantedStars >= 4;
+        d.maxHp = Math.round((gunshipBoost ? 175 : 85) * diff.enemyHpMult);
         d.hp = Math.min(d.hp, d.maxHp);
         if (!d.active) {
           this.respawnDrone(d, this.camera.position, i);
@@ -2626,7 +3059,7 @@ export class CombatAndVehicleSystem {
         r.active = false;
         r.group.visible = false;
       } else {
-        r.maxHp = Math.round(135 * diff.enemyHpMult);
+        r.maxHp = Math.round((r.tier === 'enforcer' ? 235 : 135) * diff.enemyHpMult);
         r.hp = Math.min(r.hp, r.maxHp);
         if (!r.active) {
           this.respawnRobot(r, this.camera.position, i);
@@ -2733,7 +3166,7 @@ export class CombatAndVehicleSystem {
       v.velZ = 0;
       v.bank = 0;
       this.activeVehicle = null;
-      this.maxShield = 100;
+      this.maxShield = 100 + ARMOR_TIER_BONUSES[this.armorTier];
       this.shield = Math.min(this.shield, this.maxShield);
       this.weaponMount.visible = true;
       this.audio.updateVehicleEngine(null, 0, false);
@@ -2742,12 +3175,15 @@ export class CombatAndVehicleSystem {
 
     if (this.nearbyVehicle) {
       this.activeVehicle = this.nearbyVehicle;
-      this.maxShield = this.activeVehicle.spec.maxShield;
+      if (!this.activeVehicle.isPolice) {
+        this.activeVehicle.cruiseSpeed = 0;
+      }
+      this.maxShield = this.activeVehicle.spec.maxShield + ARMOR_TIER_BONUSES[this.armorTier];
       this.shield = Math.max(this.shield, this.maxShield * 0.85);
       this.weaponMount.visible = false;
       this.audio.playPickup(false);
       // Stealing a vehicle raises Wanted Level heat!
-      this.addHeat(105);
+      this.addHeat(this.activeVehicle.isPolice ? 145 : 105);
       if (this.missionKind === 'deliver') {
         this.showToast(`Antar ${this.activeVehicle.spec.name} ke titik GPS!`, '#f0abfc', 2.8);
       }
@@ -2761,14 +3197,19 @@ export class CombatAndVehicleSystem {
     this.isAds = false;
     this.adsBlend = 0;
     this.hp = this.maxHp;
-    this.shield = 100;
-    this.maxShield = 100;
+    this.maxShield = 100 + ARMOR_TIER_BONUSES[this.armorTier];
+    this.shield = this.maxShield;
     this.damageFlash = 0;
     this.timeSinceHit = 10;
     if (this.activeVehicle) {
       this.activeVehicle = null;
       this.weaponMount.visible = true;
       this.audio.updateVehicleEngine(null, 0, false);
+    }
+    if (this.bossMech) {
+      this.bossMech.active = false;
+      this.bossMech.group.visible = false;
+      this.bossMech.stunTimer = 0;
     }
     // Clear wanted level on respawn after WASTED
     this.wantedHeat = 0;
@@ -2933,6 +3374,7 @@ export class CombatAndVehicleSystem {
     drone.hp -= finalAmt;
     drone.phase = 'aggro';
     drone.eyeMat.color.setRGB(3.6, 0.25, 0.3);
+    this.pedestrians.alertDangerNear(hitPos.x, hitPos.z, 24);
 
     const killed = drone.hp <= 0;
     this.hitmarkerTimer = 0.16;
@@ -2951,8 +3393,9 @@ export class CombatAndVehicleSystem {
     if (this.damagePops.length > 10) this.damagePops.shift();
 
     if (killed) {
+      const bounty = drone.isGunship && this.wantedStars >= 4 ? 280 : 150;
       this.streak++;
-      this.cash += 150;
+      this.cash += bounty;
       this.saveProgress();
       this.addHeat(62);
       this.specialEnergy = Math.min(100, this.specialEnergy + 12);
@@ -2979,6 +3422,7 @@ export class CombatAndVehicleSystem {
     robot.hp -= finalAmt;
     robot.phase = 'aggro';
     robot.visorMat.color.setRGB(3.6, 0.35, 0.15);
+    this.pedestrians.alertDangerNear(hitPos.x, hitPos.z, 24);
 
     const killed = robot.hp <= 0;
     this.hitmarkerTimer = 0.16;
@@ -2997,24 +3441,32 @@ export class CombatAndVehicleSystem {
     if (this.damagePops.length > 10) this.damagePops.shift();
 
     if (killed) {
+      const isBoss = robot.tier === 'boss';
+      const bounty = isBoss ? 1500 : robot.tier === 'enforcer' ? 450 : 280;
       this.streak++;
-      this.cash += 280;
+      this.cash += bounty;
       this.saveProgress();
-      this.addHeat(90);
-      this.specialEnergy = Math.min(100, this.specialEnergy + 18);
+      this.addHeat(isBoss ? 120 : 90);
+      this.specialEnergy = Math.min(100, this.specialEnergy + (isBoss ? 40 : 18));
       this.audio.playCashChime();
       if (this.missionKind === 'hunt') {
         this.missionProgress++;
         if (this.missionProgress >= this.missionTarget) this.completeMission();
       }
-      _tmpVec2.set(robot.pos.x, robot.pos.y + 1.4, robot.pos.z);
-      this.spawnBurst(_tmpVec2, 0xf97316, 14);
-      this.spawnRing(_tmpVec2, 0xf59e0b, 7.2, 0.46);
-      this.audio.playExplosion(1.05);
-      this.spawnPickupAt(robot.pos, Math.random() < 0.5 ? 'hp' : 'shield');
+      _tmpVec2.set(robot.pos.x, robot.pos.y + (isBoss ? 2.4 : 1.4), robot.pos.z);
+      this.spawnBurst(_tmpVec2, 0xf97316, isBoss ? 24 : 14);
+      this.spawnRing(_tmpVec2, 0xf59e0b, isBoss ? 14 : 7.2, isBoss ? 0.68 : 0.46);
+      this.audio.playExplosion(isBoss ? 1.45 : 1.05);
+      if (isBoss) {
+        this.spawnPickupAt(robot.pos, 'hp');
+        this.spawnPickupAt(robot.pos.clone().add(new THREE.Vector3(1.8, 0, 0)), 'shield');
+        this.showToast('TITAN BOSS MECH KALAH +$1.500!', '#facc15', 3.6);
+      } else {
+        this.spawnPickupAt(robot.pos, Math.random() < 0.5 ? 'hp' : 'shield');
+      }
       robot.active = false;
       robot.group.visible = false;
-      robot.stunTimer = -6.0;
+      robot.stunTimer = isBoss ? -22.0 : -6.0;
     } else {
       this.spawnBurst(hitPos, 0xfbbf24, 5);
     }
@@ -3025,6 +3477,7 @@ export class CombatAndVehicleSystem {
     this.spawnBurst(center, colorHex, 10);
     this.audio.playExplosion(1.1);
     this.shakeIntensity = Math.max(this.shakeIntensity, 0.22);
+    this.pedestrians.alertDangerNear(center.x, center.z, radius + 24);
 
     for (let i = 0; i < this.droneCap; i++) {
       const d = this.drones[i];
@@ -3043,6 +3496,14 @@ export class CombatAndVehicleSystem {
       if (dist <= radius) {
         const dmg = maxDmg * (1.0 - (dist / radius) * 0.55);
         this.damageRobot(r, dmg, _tmpVec2, colorStr);
+      }
+    }
+    if (this.bossMech && this.bossMech.active) {
+      _tmpVec2.set(this.bossMech.pos.x, this.bossMech.pos.y + 2.4, this.bossMech.pos.z);
+      const dist = _tmpVec2.distanceTo(center);
+      if (dist <= radius + 1.5) {
+        const dmg = maxDmg * (1.0 - (dist / (radius + 1.5)) * 0.5);
+        this.damageRobot(this.bossMech, dmg, _tmpVec2, colorStr);
       }
     }
   }
@@ -3084,7 +3545,8 @@ export class CombatAndVehicleSystem {
     if (this.weaponCooldown > 0) return;
 
     const w = WEAPONS[this.activeWeapon];
-    this.weaponCooldown = w.fireRate;
+    const wDmg = this.getWeaponDamage(this.activeWeapon);
+    this.weaponCooldown = this.getWeaponFireRate(this.activeWeapon);
     this.recoilKick = this.activeWeapon === 2 ? 0.16 : this.activeWeapon === 1 ? 0.14 : 0.065;
     this.muzzleTimer = 0.06;
     this.muzzleLight.visible = true;
@@ -3094,22 +3556,20 @@ export class CombatAndVehicleSystem {
 
     this.camera.getWorldDirection(_tmpDir);
     const origin = this.camera.position.clone().addScaledVector(_tmpDir, 0.85);
+    this.pedestrians.alertDangerNear(origin.x, origin.z, 28);
 
     if (this.activeWeapon === 0) {
-      // Pulse Rifle
-      this.spawnProjectile(origin, _tmpDir, 108, w.colorHex, w.damage, true, 0, 0.72);
+      this.spawnProjectile(origin, _tmpDir, 108, w.colorHex, wDmg, true, 0, 0.72);
     } else if (this.activeWeapon === 1) {
-      // Scatter Blaster (6 orange pellets)
       for (let i = 0; i < 6; i++) {
         _tmpVec.copy(_tmpDir);
         _tmpVec.x += (Math.random() - 0.5) * 0.12;
         _tmpVec.y += (Math.random() - 0.5) * 0.1;
         _tmpVec.z += (Math.random() - 0.5) * 0.12;
-        this.spawnProjectile(origin, _tmpVec, 82, w.colorHex, w.damage, true, 0, 0.6);
+        this.spawnProjectile(origin, _tmpVec, 82, w.colorHex, wDmg, true, 0, 0.6);
       }
       this.shakeIntensity = Math.max(this.shakeIntensity, 0.09);
     } else if (this.activeWeapon === 2) {
-      // Railgun Sniper (instant hitscan laser beam w/ wall & ground impact FX)
       this.shakeIntensity = Math.max(this.shakeIntensity, 0.12);
       const maxRange = 160;
       let hitEnd = origin.clone().addScaledVector(_tmpDir, maxRange);
@@ -3118,7 +3578,6 @@ export class CombatAndVehicleSystem {
       let bestDist = maxRange;
       let hitWallKind: 'dust' | 'spark' | null = null;
 
-      // March ray against ground & tactical cover/lower walls
       for (let dist = 2.0; dist < maxRange; dist += 2.0) {
         _tmpVec.copy(origin).addScaledVector(_tmpDir, dist);
         if (_tmpVec.y <= 0.15) {
@@ -3167,17 +3626,31 @@ export class CombatAndVehicleSystem {
           }
         }
       }
+      if (this.bossMech && this.bossMech.active) {
+        const bm = this.bossMech;
+        _tmpVec.set(bm.pos.x, bm.pos.y + 2.4, bm.pos.z).sub(this.camera.position);
+        const along = _tmpVec.dot(_tmpDir);
+        if (along > 0 && along < bestDist) {
+          const perpSq = _tmpVec.lengthSq() - along * along;
+          if (perpSq < 3.0 * 3.0) {
+            bestDist = along;
+            closestRobot = bm;
+            closestDrone = null;
+            hitEnd = this.camera.position.clone().addScaledVector(_tmpDir, along);
+            hitWallKind = null;
+          }
+        }
+      }
       this.spawnBeam(origin, hitEnd, w.colorHex);
       if (closestDrone) {
-        this.damageDrone(closestDrone, w.damage, hitEnd, w.color);
+        this.damageDrone(closestDrone, wDmg, hitEnd, w.color);
       } else if (closestRobot) {
-        this.damageRobot(closestRobot, w.damage, hitEnd, w.color);
+        this.damageRobot(closestRobot, wDmg, hitEnd, w.color);
       } else if (hitWallKind) {
         this.spawnImpactBurst(hitEnd, hitWallKind);
       }
     } else {
-      // Plasma Launcher (green explosive splash orb)
-      this.spawnProjectile(origin, _tmpDir, 44, w.colorHex, w.damage, true, 9.5, 1.35);
+      this.spawnProjectile(origin, _tmpDir, 44, w.colorHex, wDmg, true, 9.5, 1.35);
       this.shakeIntensity = Math.max(this.shakeIntensity, 0.11);
     }
   }
@@ -3189,7 +3662,6 @@ export class CombatAndVehicleSystem {
     v.secondaryTimer = v.spec.secondaryCooldown;
 
     if (v.id === 'interceptor' || v.id === 'striker' || v.id === 'buggy') {
-      // EMP / Shockwave Burst: stuns & damages drones and ground robots within 26m
       this.audio.playEmpBurst();
       const ringCol = v.id === 'buggy' ? 0x4ade80 : v.id === 'striker' ? 0x93c5fd : 0x22d3ee;
       const ringHex = '#' + ringCol.toString(16).padStart(6, '0');
@@ -3212,8 +3684,12 @@ export class CombatAndVehicleSystem {
           this.damageRobot(r, 64, _tmpVec2, ringHex);
         }
       }
+      if (this.bossMech && this.bossMech.active && this.bossMech.pos.distanceTo(v.pos) < 28) {
+        this.bossMech.stunTimer = 2.0;
+        _tmpVec2.set(this.bossMech.pos.x, this.bossMech.pos.y + 2.4, this.bossMech.pos.z);
+        this.damageRobot(this.bossMech, 75, _tmpVec2, ringHex);
+      }
     } else if (v.id === 'tank') {
-      // Homing Micro-Missiles salvo fired from live turret aim direction!
       this.audio.playWeaponFire(3);
       const activeIndices: { idx: number; distSq: number }[] = [];
       for (let i = 0; i < this.droneCap; i++) {
@@ -3226,6 +3702,9 @@ export class CombatAndVehicleSystem {
           activeIndices.push({ idx: MAX_DRONES + i, distSq: this.robots[i].pos.distanceToSquared(v.pos) });
         }
       }
+      if (this.bossMech && this.bossMech.active) {
+        activeIndices.push({ idx: MAX_DRONES + MAX_ROBOTS, distSq: this.bossMech.pos.distanceToSquared(v.pos) });
+      }
       activeIndices.sort((a, b) => a.distSq - b.distSq);
       this.camera.getWorldDirection(_camFwd);
       const turretAnchor = v.muzzleAnchors[0];
@@ -3237,7 +3716,6 @@ export class CombatAndVehicleSystem {
       }
       this.shakeIntensity = Math.max(this.shakeIntensity, 0.18);
     } else {
-      // Bike / Sedan Turbo Dash
       v.dashTimer = 0.55;
       v.speed = v.spec.boostSpeed * 1.32;
       this.audio.playEmpBurst();
@@ -3249,8 +3727,8 @@ export class CombatAndVehicleSystem {
   private fireVehiclePrimary(v: PilotableVehicle) {
     if (v.primaryTimer > 0) return;
     v.primaryTimer = v.spec.primaryCooldown;
+    this.pedestrians.alertDangerNear(v.pos.x, v.pos.z, 28);
 
-    // Launch directly from rotating turret barrels toward exact 3D crosshair _aimPoint (including straight up!)
     this.camera.getWorldDirection(_camFwd);
     _aimPoint.copy(this.camera.position).addScaledVector(_camFwd, 120);
     let bestAlong = 140;
@@ -3277,6 +3755,18 @@ export class CombatAndVehicleSystem {
         if (perpSq < 2.5 * 2.5) {
           bestAlong = along;
           _aimPoint.set(r.pos.x, r.pos.y + 1.45, r.pos.z);
+        }
+      }
+    }
+    if (this.bossMech && this.bossMech.active) {
+      const bm = this.bossMech;
+      _tmpVec.set(bm.pos.x, bm.pos.y + 2.4, bm.pos.z).sub(this.camera.position);
+      const along = _tmpVec.dot(_camFwd);
+      if (along > 2 && along < bestAlong) {
+        const perpSq = _tmpVec.lengthSq() - along * along;
+        if (perpSq < 3.5 * 3.5) {
+          bestAlong = along;
+          _aimPoint.set(bm.pos.x, bm.pos.y + 2.4, bm.pos.z);
         }
       }
     }
@@ -3404,25 +3894,43 @@ export class CombatAndVehicleSystem {
       v.secondaryTimer = Math.max(0, v.secondaryTimer - delta);
 
       if (v === this.activeVehicle && !isPhotoMode && !this.isDead) {
-        v.dashTimer = Math.max(0, v.dashTimer - delta);
+        // Auto-engage Flight Mode if climbing from Ground Mode on Sedan/Buggy
+        if (!v.flightMode && moveVertical > 0.35) {
+          v.flightMode = true;
+          this.showToast('MODE TERBANG AKTIF', '#22d3ee', 1.6);
+        }
+
+        const speedScale = v.flightMode ? 1.0 : 0.94;
         const turnInput = -moveStrafe;
+        const steerScale = v.flightMode
+          ? 1.0
+          : THREE.MathUtils.clamp(Math.abs(v.speed) / 6.0, 0.38, 1.0);
         const focusTurnBoost = this.specialActive && this.specialId === 'driving_focus' ? 1.55 : 1.0;
-        v.yaw += turnInput * v.spec.turnRate * focusTurnBoost * delta;
+        v.yaw += turnInput * v.spec.turnRate * steerScale * focusTurnBoost * delta;
         const targetSpeed =
           v.dashTimer > 0
             ? v.spec.boostSpeed * 1.32
-            : moveForward * (isBoosting ? v.spec.boostSpeed : v.spec.maxSpeed);
+            : moveForward * (isBoosting ? v.spec.boostSpeed : v.spec.maxSpeed) * speedScale;
 
         v.speed = THREE.MathUtils.damp(
           v.speed,
           targetSpeed,
-          moveForward !== 0 ? v.spec.accel * 0.14 : 2.8,
+          moveForward !== 0 ? v.spec.accel * (v.flightMode ? 0.14 : 0.17) : v.flightMode ? 2.8 : 4.2,
           delta
         );
 
-        // Full 3D Aerial Flight & Hover Physics (ascend up to 145m, land smoothly on helipads & skyways!)
-        const targetVelY = moveVertical * v.spec.ascendSpeed * (isBoosting ? 1.25 : 1.0);
-        v.velY = THREE.MathUtils.damp(v.velY, targetVelY, 5.5, delta);
+        // Ground Mode gravity vs Aerial Flight physics
+        if (v.flightMode) {
+          const targetVelY = moveVertical * v.spec.ascendSpeed * (isBoosting ? 1.25 : 1.0);
+          v.velY = THREE.MathUtils.damp(v.velY, targetVelY, 5.5, delta);
+          if (v.id === 'sedan') v.thrusterMat.color.setRGB(0.4, 2.2, 3.2);
+          else if (v.id === 'buggy') v.thrusterMat.color.setRGB(0.35, 2.2, 0.9);
+        } else {
+          v.velY -= 28.0 * delta;
+          if (v.id === 'sedan' || v.id === 'buggy') {
+            v.thrusterMat.color.setRGB(0.22, 0.24, 0.28);
+          }
+        }
 
         v.velX = -Math.sin(v.yaw) * v.speed;
         v.velZ = -Math.cos(v.yaw) * v.speed;
@@ -3463,11 +3971,13 @@ export class CombatAndVehicleSystem {
         }
 
         // Dynamic banking roll, pitch & VTOL ducted fan vector tilting
-        const targetBank = turnInput * Math.min(1, Math.abs(v.speed) / 28) * (v.id === 'bike' ? 0.56 : 0.24);
+        const bankScale = v.flightMode ? (v.id === 'bike' ? 0.56 : 0.24) : 0.065;
+        const targetBank = turnInput * Math.min(1, Math.abs(v.speed) / 28) * bankScale;
         v.bank = THREE.MathUtils.damp(v.bank, targetBank, 8, delta);
-        const targetPitch =
-          -THREE.MathUtils.clamp(moveForward, -1, 1) * 0.08 +
-          THREE.MathUtils.clamp(v.velY / v.spec.ascendSpeed, -1, 1) * 0.14;
+        const targetPitch = v.flightMode
+          ? -THREE.MathUtils.clamp(moveForward, -1, 1) * 0.08 +
+            THREE.MathUtils.clamp(v.velY / v.spec.ascendSpeed, -1, 1) * 0.14
+          : -THREE.MathUtils.clamp(moveForward, -1, 1) * 0.032;
         v.pitch = THREE.MathUtils.damp(v.pitch, targetPitch, 7, delta);
 
         const targetFanTilt = THREE.MathUtils.clamp(-v.speed / v.spec.maxSpeed, -1, 1) * 0.68;
@@ -3526,7 +4036,6 @@ export class CombatAndVehicleSystem {
             isBoosting || v.dashTimer > 0 ? 0.65 : Math.abs(v.speed) > 4 ? 0.28 : 0.1;
         }
 
-        // Ignore brake warning while flying; map audio class for all 6 vehicle classes
         const speedNorm = Math.min(1.3, Math.hypot(v.speed, v.velY) / v.spec.maxSpeed);
         const audioCls: VehicleAudioClass =
           v.id === 'sedan'
@@ -3547,15 +4056,84 @@ export class CombatAndVehicleSystem {
           nearestDist = d;
           this.nearbyVehicle = v;
         }
-        // Recycle distant unoccupied vehicles ahead onto city corridors so you can steal one anywhere!
+
+        // Dim grounded hover thrusters when unoccupied
+        if (!v.flightMode && (v.id === 'sedan' || v.id === 'buggy')) {
+          v.thrusterMat.color.setRGB(0.2, 0.22, 0.26);
+        }
+
+        // Flashing Police Patrol Strobe Lightbar
+        if (v.isPolice && v.policeStrobeL && v.policeStrobeR) {
+          const flash = Math.floor(elapsed * 8) % 2 === 0;
+          const activeChase = this.wantedStars >= 1 && !combatLocked;
+          v.policeStrobeL.color.setRGB(flash ? (activeChase ? 3.8 : 1.4) : 0.15, 0.12, 0.12);
+          v.policeStrobeR.color.setRGB(0.12, flash ? 0.2 : 1.3, flash ? 0.2 : (activeChase ? 3.8 : 1.6));
+        }
+
+        v.turnCooldown = Math.max(0, v.turnCooldown - delta);
+        let rolledSpeed = 0;
+
         if (d > 195 && !this.activeVehicle) {
           this.relocateVehicleAhead(v, focusPos);
-        } else if (v.cruiseSpeed > 0 && d > 8.0 && !combatLocked) {
-          // Gentle autonomous avenue cruising; halts automatically when player walks near to steal!
+        } else if (v.isPolice && this.wantedStars >= 1 && !combatLocked && !this.isDead && spawnProtectionLeft <= 0) {
+          // Police Pursuit Cruiser actively intercepts & fires on high-heat player
+          const pdx = focusPos.x - v.pos.x;
+          const pdz = focusPos.z - v.pos.z;
+          const hDist = Math.hypot(pdx, pdz);
+          const desiredYaw = Math.atan2(-pdx, -pdz);
+          let dy = desiredYaw - v.yaw;
+          while (dy > Math.PI) dy -= Math.PI * 2;
+          while (dy < -Math.PI) dy += Math.PI * 2;
+          v.yaw += THREE.MathUtils.clamp(dy, -2.2 * delta, 2.2 * delta);
+          const chaseSpd = hDist > 16 ? Math.min(22, 13 + this.wantedStars * 2) : 0;
+          rolledSpeed = chaseSpd;
+          if (chaseSpd > 0) {
+            v.pos.x += -Math.sin(v.yaw) * chaseSpd * delta;
+            v.pos.z += -Math.cos(v.yaw) * chaseSpd * delta;
+          }
+          if (this.city.resolveCollision(v.pos, v.spec.radius, 1.9)) {
+            v.yaw += 0.9;
+          }
+          const surfY = this.city.getSurfaceHeight(v.pos.x, v.pos.z, v.pos.y, 1.0);
+          v.pos.y = surfY + v.spec.hoverY;
+          v.policeFireTimer -= delta;
+          if (v.policeFireTimer <= 0 && hDist < 48) {
+            v.policeFireTimer = (1.55 + Math.random() * 0.6) * diff.fireIntervalMult;
+            _tmpVec2.set(v.pos.x, v.pos.y + 1.0, v.pos.z);
+            _tmpDir.copy(focusPos).sub(_tmpVec2).normalize();
+            this.spawnProjectile(_tmpVec2.clone(), _tmpDir, 44, 0x3b82f6, Math.round(11 * diff.enemyDmgMult), false, 0, 0.85);
+          }
+        } else if (v.cruiseSpeed > 0 && d > 7.5 && !combatLocked) {
+          // Lane-following civilian street traffic along 64m avenues + intersection turns
+          const axisPos = v.trafficAxis === 'z' ? v.pos.z : v.pos.x;
+          const nearestInt = Math.round(axisPos / 64) * 64;
+          if (v.turnCooldown <= 0 && Math.abs(axisPos - nearestInt) < 1.2 && Math.random() < 0.38) {
+            v.trafficAxis = v.trafficAxis === 'z' ? 'x' : 'z';
+            v.trafficDir = Math.random() < 0.5 ? 1 : -1;
+            const laneOffset = v.trafficDir > 0 ? -4.2 : 4.2;
+            if (v.trafficAxis === 'z') v.pos.x = Math.round(v.pos.x / 64) * 64 + laneOffset;
+            else v.pos.z = Math.round(v.pos.z / 64) * 64 + laneOffset;
+            v.turnCooldown = 3.2;
+          }
+          const targetYaw =
+            v.trafficAxis === 'z'
+              ? (v.trafficDir > 0 ? Math.PI : 0)
+              : v.trafficDir > 0
+                ? -Math.PI / 2
+                : Math.PI / 2;
+          let dy = targetYaw - v.yaw;
+          while (dy > Math.PI) dy -= Math.PI * 2;
+          while (dy < -Math.PI) dy += Math.PI * 2;
+          v.yaw += THREE.MathUtils.clamp(dy, -4.5 * delta, 4.5 * delta);
+
           v.pos.x += -Math.sin(v.yaw) * v.cruiseSpeed * delta;
           v.pos.z += -Math.cos(v.yaw) * v.cruiseSpeed * delta;
+          rolledSpeed = v.cruiseSpeed;
           const hitWall = this.city.resolveCollision(v.pos, v.spec.radius, 1.9);
-          if (hitWall) v.yaw += Math.PI;
+          if (hitWall) {
+            v.trafficDir = v.trafficDir > 0 ? -1 : 1;
+            v.yaw += Math.PI;
+          }
           const surfY = this.city.getSurfaceHeight(v.pos.x, v.pos.z, v.pos.y, 1.0);
           v.pos.y = Math.max(v.pos.y, surfY + v.spec.hoverY);
         }
@@ -3565,16 +4143,15 @@ export class CombatAndVehicleSystem {
           fanPivot.rotation.x = THREE.MathUtils.damp(fanPivot.rotation.x, 0, 5, delta);
         }
         if (v.wheels.length > 0) {
-          const cruiseSpin = v.cruiseSpeed > 0 && d > 8.0 && !combatLocked ? v.cruiseSpeed : 0;
           for (const wh of v.wheels) {
-            if (cruiseSpin > 0) wh.spinMesh.rotation.x -= (cruiseSpin / wh.radius) * delta;
+            if (rolledSpeed > 0) wh.spinMesh.rotation.x -= (rolledSpeed / wh.radius) * delta;
             if (wh.isFront) wh.steerPivot.rotation.y = THREE.MathUtils.damp(wh.steerPivot.rotation.y, 0, 6, delta);
           }
         }
       }
 
-      // Gentle hover breathing bob while idle
-      const hoverBob = v === this.activeVehicle || v.id === 'buggy' ? 0 : Math.sin(elapsed * 2.2 + v.yaw) * 0.12;
+      // Gentle hover breathing bob only on flying/hovercraft vehicles
+      const hoverBob = v === this.activeVehicle || v.id === 'buggy' || v.id === 'sedan' ? 0 : Math.sin(elapsed * 2.2 + v.yaw) * 0.12;
       v.group.position.set(v.pos.x, v.pos.y + hoverBob, v.pos.z);
       v.group.rotation.set(v.pitch, v.yaw, v.bank, 'YXZ');
     }
@@ -3583,6 +4160,20 @@ export class CombatAndVehicleSystem {
     if (this.shakeIntensity > 0.005 && !isPhotoMode) {
       this.camera.position.x += (Math.random() - 0.5) * this.shakeIntensity;
       this.camera.position.y += (Math.random() - 0.5) * this.shakeIntensity;
+    }
+
+    // Update GPU-instanced sidewalk Pedestrians
+    const pedBumped = this.pedestrians.update(
+      combatLocked ? 0 : delta,
+      focusPos,
+      this.city,
+      this.activeVehicle ? this.activeVehicle.pos : null,
+      this.activeVehicle ? this.activeVehicle.speed : 0,
+      this.wantedStars
+    );
+    if (pedBumped && !combatLocked && !this.isDead) {
+      this.addHeat(45);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.09);
     }
 
     // Update AI Security Drones (Patrol -> Aggro/Chase -> Shoot)
@@ -3610,14 +4201,14 @@ export class CombatAndVehicleSystem {
       }
       d.group.rotation.z = 0;
 
+      const droneAggroRange = diff.aggroRange + (this.wantedStars > 0 ? this.wantedStars * 8 : 0);
       if (combatLocked || spawnProtectionLeft > 0) {
-        // Strict Game State Lock / Spawn Safety: Drones strictly stay passive patrol only (never aggro, never shoot!)
         d.phase = 'patrol';
         d.eyeMat.color.setRGB(0.25, 2.2, 3.6);
-      } else if (distToPlayer < diff.aggroRange && !this.isDead) {
+      } else if ((distToPlayer < droneAggroRange || this.wantedStars >= 2) && !this.isDead) {
         d.phase = 'aggro';
         d.eyeMat.color.setRGB(3.6, 0.24, 0.28);
-      } else if (distToPlayer > diff.aggroRange + 22) {
+      } else if (distToPlayer > droneAggroRange + 22) {
         d.phase = 'patrol';
         d.eyeMat.color.setRGB(0.25, 2.2, 3.6);
       }
@@ -3628,14 +4219,14 @@ export class CombatAndVehicleSystem {
         d.pos.z = THREE.MathUtils.damp(d.pos.z, d.homeZ + Math.sin(d.patrolAngle) * 11, 2.2, delta);
         d.group.rotation.y = -d.patrolAngle;
       } else {
-        // Chase smoothly to ~18m standoff distance and shoot red plasma orbs
+        const chaseSpeed = d.isGunship && this.wantedStars >= 4 ? 14.5 : 11.5;
         _tmpVec.copy(focusPos).sub(d.pos);
         _tmpVec.y = 0;
         const hDist = _tmpVec.length();
         if (hDist > 18) {
           _tmpVec.normalize();
-          d.pos.x += _tmpVec.x * 11.5 * delta;
-          d.pos.z += _tmpVec.z * 11.5 * delta;
+          d.pos.x += _tmpVec.x * chaseSpeed * delta;
+          d.pos.z += _tmpVec.z * chaseSpeed * delta;
         }
         d.group.lookAt(focusPos.x, focusPos.y, focusPos.z);
 
@@ -3645,24 +4236,24 @@ export class CombatAndVehicleSystem {
           !combatLocked &&
           spawnProtectionLeft <= 0 &&
           !this.isDead &&
-          distToPlayer < diff.aggroRange + 12
+          distToPlayer < droneAggroRange + 14
         ) {
-          d.fireCooldown = (1.65 + Math.random() * 0.7) * diff.fireIntervalMult;
+          const isGunshipFire = d.isGunship && this.wantedStars >= 4;
+          d.fireCooldown = ((isGunshipFire ? 1.25 : 1.65) + Math.random() * 0.7) * diff.fireIntervalMult;
           _tmpDir.copy(focusPos).sub(d.pos).normalize();
           this.spawnProjectile(
             d.pos.clone(),
             _tmpDir,
-            38,
-            0xef4444,
-            Math.round(12 * diff.enemyDmgMult),
+            isGunshipFire ? 44 : 38,
+            isGunshipFire ? 0x3b82f6 : 0xef4444,
+            Math.round((isGunshipFire ? 18 : 12) * diff.enemyDmgMult),
             false,
             0,
-            0.9
+            isGunshipFire ? 1.15 : 0.9
           );
         }
       }
 
-      // Spin quad-rotor propellers briskly
       d.rotorGroup.rotation.y += delta * 26.0;
       d.group.position.set(d.pos.x, d.pos.y + Math.sin(elapsed * 2.8 + d.bobPhase) * 0.35, d.pos.z);
     }
@@ -3691,13 +4282,14 @@ export class CombatAndVehicleSystem {
       }
       r.group.rotation.z = 0;
 
+      const rAggro = diff.aggroRange + (this.wantedStars > 0 ? this.wantedStars * 8 : 0);
       if (combatLocked || spawnProtectionLeft > 0) {
         r.phase = 'patrol';
         r.visorMat.color.setRGB(0.35, 2.2, 3.4);
-      } else if (distToPlayer < diff.aggroRange && !this.isDead) {
+      } else if ((distToPlayer < rAggro || this.wantedStars >= 2) && !this.isDead) {
         r.phase = 'aggro';
         r.visorMat.color.setRGB(3.6, 0.35, 0.15);
-      } else if (distToPlayer > diff.aggroRange + 22) {
+      } else if (distToPlayer > rAggro + 22) {
         r.phase = 'patrol';
         r.visorMat.color.setRGB(0.35, 2.2, 3.4);
       }
@@ -3726,8 +4318,8 @@ export class CombatAndVehicleSystem {
         if (hDist > 16) {
           isMoving = true;
           _tmpVec.normalize();
-          r.pos.x += _tmpVec.x * 5.2 * delta;
-          r.pos.z += _tmpVec.z * 5.2 * delta;
+          r.pos.x += _tmpVec.x * (r.tier === 'enforcer' ? 6.0 : 5.2) * delta;
+          r.pos.z += _tmpVec.z * (r.tier === 'enforcer' ? 6.0 : 5.2) * delta;
         }
         const aimPitch = THREE.MathUtils.clamp(
           -Math.atan2(focusPos.y - (r.pos.y + 1.8), Math.max(0.5, hDist)),
@@ -3743,20 +4335,20 @@ export class CombatAndVehicleSystem {
           !combatLocked &&
           spawnProtectionLeft <= 0 &&
           !this.isDead &&
-          distToPlayer < diff.aggroRange + 10
+          distToPlayer < rAggro + 12
         ) {
-          r.fireCooldown = (1.85 + Math.random() * 0.7) * diff.fireIntervalMult;
+          r.fireCooldown = ((r.tier === 'enforcer' ? 1.4 : 1.85) + Math.random() * 0.7) * diff.fireIntervalMult;
           _tmpVec2.set(r.pos.x, r.pos.y + 1.82, r.pos.z);
           _tmpDir.copy(focusPos).sub(_tmpVec2).normalize();
           this.spawnProjectile(
             _tmpVec2.clone(),
             _tmpDir,
             40,
-            0xf97316,
-            Math.round(16 * diff.enemyDmgMult),
+            r.tier === 'enforcer' ? 0xef4444 : 0xf97316,
+            Math.round((r.tier === 'enforcer' ? 22 : 16) * diff.enemyDmgMult),
             false,
             0,
-            0.96
+            r.tier === 'enforcer' ? 1.1 : 0.96
           );
         }
       }
@@ -3764,7 +4356,6 @@ export class CombatAndVehicleSystem {
       this.city.resolveCollision(r.pos, 0.78, 2.3);
       r.pos.y = this.city.getSurfaceHeight(r.pos.x, r.pos.z, r.pos.y, 1.0);
 
-      // Smooth bipedal stride animation
       if (isMoving) {
         r.stridePhase += delta * (r.phase === 'aggro' ? 7.8 : 5.2);
         const swing = Math.sin(r.stridePhase) * 0.52;
@@ -3779,6 +4370,77 @@ export class CombatAndVehicleSystem {
       r.group.rotation.y = r.yaw;
     }
 
+    // Update Heavy Boss Titan Mech (Wanted ★4 - ★5)
+    if (this.bossMech) {
+      const bm = this.bossMech;
+      if (!bm.active) {
+        if (this.wantedStars >= 4 && !combatLocked && !this.isDead) {
+          if (bm.stunTimer < 0) {
+            bm.stunTimer += delta;
+          } else {
+            this.spawnBossMech(focusPos);
+          }
+        }
+      } else {
+        const bDist = bm.pos.distanceTo(focusPos);
+        if (bDist > 185) {
+          bm.active = false;
+          bm.group.visible = false;
+          if (this.wantedStars >= 4) this.spawnBossMech(focusPos);
+        } else if (bm.stunTimer > 0) {
+          bm.stunTimer -= delta;
+          bm.group.rotation.z = Math.sin(elapsed * 22) * 0.1;
+        } else if (!combatLocked && !this.isDead) {
+          bm.group.rotation.z = 0;
+          _tmpVec.copy(focusPos).sub(bm.pos);
+          _tmpVec.y = 0;
+          const hDist = _tmpVec.length();
+          bm.yaw = Math.atan2(_tmpVec.x, _tmpVec.z);
+          let bMove = false;
+          if (hDist > 14) {
+            bMove = true;
+            _tmpVec.normalize();
+            bm.pos.x += _tmpVec.x * 6.2 * delta;
+            bm.pos.z += _tmpVec.z * 6.2 * delta;
+          }
+          const aimPitch = THREE.MathUtils.clamp(-Math.atan2(focusPos.y - (bm.pos.y + 3.0), Math.max(0.5, hDist)), -0.8, 0.5);
+          bm.armL.rotation.x = THREE.MathUtils.damp(bm.armL.rotation.x, aimPitch, 8, delta);
+          bm.armR.rotation.x = THREE.MathUtils.damp(bm.armR.rotation.x, aimPitch, 8, delta);
+
+          bm.fireCooldown -= delta;
+          if (bm.fireCooldown <= 0 && spawnProtectionLeft <= 0 && bDist < 85) {
+            bm.fireCooldown = 1.9 * diff.fireIntervalMult;
+            _tmpVec2.set(bm.pos.x, bm.pos.y + 3.0, bm.pos.z);
+            const baseDir = _tmpDir.copy(focusPos).sub(_tmpVec2).normalize();
+            for (const spread of [-0.08, 0, 0.08]) {
+              const shot = baseDir.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), spread);
+              this.spawnProjectile(_tmpVec2.clone(), shot, 42, 0xdc2626, Math.round(19 * diff.enemyDmgMult), false, 0, 1.3);
+            }
+          }
+          bm.stompCooldown -= delta;
+          if (bm.stompCooldown <= 0 && hDist < 11.5 && spawnProtectionLeft <= 0) {
+            bm.stompCooldown = 4.6;
+            this.spawnRing(bm.pos, 0xef4444, 12.0, 0.5);
+            this.audio.playExplosion(1.1);
+            this.applyPlayerDamage(Math.round(24 * diff.enemyDmgMult));
+          }
+          this.city.resolveCollision(bm.pos, 1.35, 3.8);
+          bm.pos.y = this.city.getSurfaceHeight(bm.pos.x, bm.pos.z, bm.pos.y, 1.2);
+          if (bMove) {
+            bm.stridePhase += delta * 6.4;
+            const sw = Math.sin(bm.stridePhase) * 0.48;
+            bm.hipL.rotation.x = sw;
+            bm.hipR.rotation.x = -sw;
+          } else {
+            bm.hipL.rotation.x = THREE.MathUtils.damp(bm.hipL.rotation.x, 0, 8, delta);
+            bm.hipR.rotation.x = THREE.MathUtils.damp(bm.hipR.rotation.x, 0, 8, delta);
+          }
+          bm.group.position.copy(bm.pos);
+          bm.group.rotation.y = bm.yaw;
+        }
+      }
+    }
+
     // Update Projectiles & Hits
     for (let i = 0; i < MAX_PROJECTILES; i++) {
       const p = this.projectiles[i];
@@ -3790,7 +4452,7 @@ export class CombatAndVehicleSystem {
         continue;
       }
 
-      // Homing missile steering (supports drones AND ground robots offset by MAX_DRONES)
+      // Homing missile steering (supports drones, ground robots & boss mech)
       if (p.homingTargetIdx >= 0) {
         if (p.homingTargetIdx < this.droneCap) {
           const tgt = this.drones[p.homingTargetIdx];
@@ -3806,6 +4468,10 @@ export class CombatAndVehicleSystem {
             const curSpeed = p.vel.length();
             p.vel.normalize().lerp(_tmpDir, Math.min(1, delta * 7.5)).normalize().multiplyScalar(curSpeed);
           }
+        } else if (p.homingTargetIdx === MAX_DRONES + MAX_ROBOTS && this.bossMech && this.bossMech.active) {
+          _tmpDir.set(this.bossMech.pos.x, this.bossMech.pos.y + 2.4, this.bossMech.pos.z).sub(p.pos).normalize();
+          const curSpeed = p.vel.length();
+          p.vel.normalize().lerp(_tmpDir, Math.min(1, delta * 7.5)).normalize().multiplyScalar(curSpeed);
         }
       }
 
@@ -3841,6 +4507,18 @@ export class CombatAndVehicleSystem {
               hit = true;
               break;
             }
+          }
+        }
+        if (!hit && this.bossMech && this.bossMech.active) {
+          const bm = this.bossMech;
+          _tmpVec2.set(bm.pos.x, bm.pos.y + 2.4, bm.pos.z);
+          if (_tmpVec2.distanceToSquared(p.pos) < (p.splashRadius > 0 ? 3.5 : 2.8) ** 2) {
+            if (p.splashRadius > 0) {
+              this.applySplashDamage(p.pos, p.splashRadius, p.damage, p.colorHex, '#4ade80');
+            } else {
+              this.damageRobot(bm, p.damage, p.pos, '#' + p.colorHex.toString(16).padStart(6, '0'));
+            }
+            hit = true;
           }
         }
         if (!hit && p.pos.y <= 0.15) {
@@ -4025,6 +4703,17 @@ export class CombatAndVehicleSystem {
             }
           }
         }
+        if (!policeSeeing && this.bossMech?.active && this.bossMech.pos.distanceTo(focusPos) < sightRange + 15) {
+          policeSeeing = true;
+        }
+        if (!policeSeeing) {
+          for (const v of this.vehicles) {
+            if (v.isPolice && v !== this.activeVehicle && v.pos.distanceTo(focusPos) < sightRange) {
+              policeSeeing = true;
+              break;
+            }
+          }
+        }
         if (policeSeeing) {
           this.wantedEvading = false;
           this.wantedEvadeTimer = 0;
@@ -4052,7 +4741,17 @@ export class CombatAndVehicleSystem {
     out.length = 0;
     for (const v of this.vehicles) {
       if (v === this.activeVehicle) continue;
-      out.push({ x: v.pos.x, z: v.pos.z, kind: 'vehicle' });
+      if (v.isPolice) {
+        out.push({
+          x: v.pos.x,
+          z: v.pos.z,
+          kind: 'police',
+          policeCone: this.wantedStars >= 1,
+          yaw: v.yaw,
+        });
+      } else {
+        out.push({ x: v.pos.x, z: v.pos.z, kind: 'vehicle' });
+      }
     }
     for (let i = 0; i < this.droneCap; i++) {
       const d = this.drones[i];
@@ -4074,6 +4773,13 @@ export class CombatAndVehicleSystem {
         kind: r.phase === 'aggro' ? 'robot_aggro' : 'robot_patrol',
         policeCone: this.wantedStars > 0 && r.phase === 'aggro',
         yaw: r.yaw,
+      });
+    }
+    if (this.bossMech && this.bossMech.active) {
+      out.push({
+        x: this.bossMech.pos.x,
+        z: this.bossMech.pos.z,
+        kind: 'boss',
       });
     }
     for (const orb of this.pickups) {
@@ -4114,9 +4820,13 @@ export class CombatAndVehicleSystem {
     const v = this.activeVehicle;
     const focusX = v ? v.pos.x : this.camera.position.x;
     const focusZ = v ? v.pos.z : this.camera.position.z;
+    const bossActive = !!(this.bossMech && this.bossMech.active);
     return {
       difficulty: this.difficulty,
       weaponId: this.activeWeapon,
+      weaponLevels: [...this.weaponLevels] as [number, number, number, number],
+      armorTier: this.armorTier,
+      vehicleColorHex: this.garageColorHex,
       hp: Math.round(this.hp),
       maxHp: this.maxHp,
       shield: Math.round(this.shield),
@@ -4124,6 +4834,7 @@ export class CombatAndVehicleSystem {
       streak: this.streak,
       isDead: this.isDead,
       activeVehicle: v ? v.id : null,
+      vehicleFlightMode: v ? v.flightMode : false,
       vehicleSpeedKmh: v ? Math.round(Math.hypot(v.speed, v.velY) * 4.2) : 0,
       vehicleAltitudeM: v ? Math.round(v.pos.y) : 0,
       secondaryReady: v ? 1 - Math.min(1, v.secondaryTimer / v.spec.secondaryCooldown) : 1,
@@ -4145,6 +4856,9 @@ export class CombatAndVehicleSystem {
       specialId: this.specialId,
       specialEnergy: Math.round(this.specialEnergy),
       specialActive: this.specialActive,
+      bossName: bossActive ? 'TITAN BOSS MECH' : null,
+      bossHp: bossActive ? Math.max(0, Math.round(this.bossMech!.hp)) : 0,
+      bossMaxHp: bossActive ? this.bossMech!.maxHp : 0,
       mission: {
         kind: this.missionKind,
         title: this.missionTitle,
@@ -4168,6 +4882,7 @@ export class CombatAndVehicleSystem {
   public dispose() {
     this.audio.updateVehicleEngine(null, 0, false);
     this.camera.remove(this.weaponMount);
+    this.pedestrians.dispose();
     for (const v of this.vehicles) {
       v.group.parent?.remove(v.group);
     }
@@ -4176,6 +4891,9 @@ export class CombatAndVehicleSystem {
     }
     for (const r of this.robots) {
       r.group.parent?.remove(r.group);
+    }
+    if (this.bossMech) {
+      this.bossMech.group.parent?.remove(this.bossMech.group);
     }
     for (const p of this.projectiles) p.mesh.parent?.remove(p.mesh);
     for (const orb of this.pickups) orb.mesh.parent?.remove(orb.mesh);

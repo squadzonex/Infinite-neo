@@ -72,6 +72,9 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
   radioStation: 0,
   combat: {
     weaponId: 0,
+    weaponLevels: [1, 1, 1, 1],
+    armorTier: 0,
+    vehicleColorHex: 0xe6a600,
     hp: 100,
     maxHp: 100,
     shield: 100,
@@ -79,6 +82,7 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
     streak: 0,
     isDead: false,
     activeVehicle: null,
+    vehicleFlightMode: false,
     vehicleSpeedKmh: 0,
     vehicleAltitudeM: 0,
     secondaryReady: 1,
@@ -96,6 +100,9 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
     wantedStars: 0,
     wantedEvading: false,
     wantedEvadePct: 0,
+    bossName: null,
+    bossHp: 0,
+    bossMaxHp: 0,
     specialId: 'bullet_time',
     specialEnergy: 100,
     specialActive: false,
@@ -592,6 +599,20 @@ export default function App() {
                   </span>
                 </button>
               )}
+              {!combat.isDead && combat.bossName && combat.bossMaxHp > 0 && (
+                <div className="w-60 rounded-md bg-[#1a090c]/92 border border-red-500/75 px-2.5 py-1 shadow-lg">
+                  <div className="flex items-center justify-between text-[10px] font-bold tracking-wide text-red-200">
+                    <span>{combat.bossName}</span>
+                    <span className="font-mono-tabular">{combat.bossHp}/{combat.bossMaxHp}</span>
+                  </div>
+                  <div className="mt-1 h-1.5 w-full rounded-full bg-red-950 overflow-hidden">
+                    <div
+                      className="h-full bg-red-500 transition-all duration-100"
+                      style={{ width: `${Math.max(0, Math.min(100, (combat.bossHp / combat.bossMaxHp) * 100))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -780,11 +801,18 @@ export default function App() {
       {wheelOpen && !telemetry.isPhotoMode && !combat.isDead && (
         <WeaponWheel
           activeWeapon={combat.weaponId}
+          weaponLevels={combat.weaponLevels}
+          armorTier={combat.armorTier}
+          vehicleColorHex={combat.vehicleColorHex}
           cash={combat.cash}
           wantedStars={combat.wantedStars}
           specialId={combat.specialId}
           radioStation={telemetry.radioStation}
           onSelectWeapon={(id) => engineRef.current?.setWeapon(id)}
+          onUpgradeWeapon={(id) => engineRef.current?.upgradeWeapon(id)}
+          onUpgradeArmorTier={() => engineRef.current?.upgradeArmorTier()}
+          onBuyVehicleColor={(hex) => engineRef.current?.buyVehicleColor(hex)}
+          onDeliverVehicle={(classId) => engineRef.current?.deliverVehicle(classId)}
           onBuyArmor={() => engineRef.current?.buyArmor()}
           onBuyMedkit={() => engineRef.current?.buyMedkit()}
           onBribePolice={() => engineRef.current?.bribePolice()}
@@ -844,6 +872,18 @@ export default function App() {
                       style={{ width: `${Math.round(combat.secondaryReady * 100)}%` }}
                     />
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.toggleVehicleFlight()}
+                    title="Ganti Mode Darat / Terbang (B)"
+                    className={`rounded px-1.5 py-0.5 text-[9px] font-bold cursor-pointer shrink-0 ${
+                      combat.vehicleFlightMode
+                        ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/50'
+                        : 'bg-amber-500/20 text-amber-200 border border-amber-400/50'
+                    }`}
+                  >
+                    B · {combat.vehicleFlightMode ? 'TERBANG' : 'DARAT'}
+                  </button>
                 </div>
               </div>
             ) : (
@@ -1036,15 +1076,29 @@ export default function App() {
               )}
 
               {!telemetry.isPhotoMode && combat.activeVehicle && (
-                <button
-                  type="button"
-                  onPointerDown={() => engineRef.current?.triggerSecondary()}
-                  aria-label="Skill Kendaraan"
-                  className="touch-none-strict min-h-[42px] px-3 rounded-full bg-[#1f1306]/65 border border-amber-400/70 text-amber-200 flex items-center gap-1 text-[11px] font-semibold"
-                >
-                  <Zap className="w-3.5 h-3.5" />
-                  <span>Skill</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onPointerDown={() => engineRef.current?.toggleVehicleFlight()}
+                    aria-label="Mode Terbang atau Darat"
+                    className={`touch-none-strict min-h-[42px] px-3 rounded-full border text-[11px] font-semibold ${
+                      combat.vehicleFlightMode
+                        ? 'bg-cyan-500/25 border-cyan-400/70 text-cyan-200'
+                        : 'bg-[#1a1608]/75 border-amber-400/70 text-amber-200'
+                    }`}
+                  >
+                    {combat.vehicleFlightMode ? 'Terbang' : 'Darat'}
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={() => engineRef.current?.triggerSecondary()}
+                    aria-label="Skill Kendaraan"
+                    className="touch-none-strict min-h-[42px] px-3 rounded-full bg-[#1f1306]/65 border border-amber-400/70 text-amber-200 flex items-center gap-1 text-[11px] font-semibold"
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    <span>Skill</span>
+                  </button>
+                </>
               )}
             </div>
 
@@ -1139,6 +1193,12 @@ export default function App() {
             <span>WASD</span>
             <span className="mx-1.5 text-slate-600">·</span>
             <span className="text-amber-300">F Curi</span>
+            {combat.activeVehicle && (
+              <>
+                <span className="mx-1.5 text-slate-600">·</span>
+                <span className="text-cyan-300">B {combat.vehicleFlightMode ? 'Darat' : 'Terbang'}</span>
+              </>
+            )}
             <span className="mx-1.5 text-slate-600">·</span>
             <span className="text-emerald-300">Tab Senjata</span>
             <span className="mx-1.5 text-slate-600">·</span>

@@ -14,6 +14,7 @@ import {
   type DifficultyId,
   type RadarBlip,
   type SpecialAbilityId,
+  type VehicleClassId,
   type WeaponId,
 } from './combatAndVehicles';
 import {
@@ -431,6 +432,8 @@ export class NeoMetropolisEngine {
       this.cycleRadioStation();
     } else if (e.code === 'KeyG' && !e.repeat && !this.isPhotoMode) {
       this.cycleMission();
+    } else if (e.code === 'KeyB' && !e.repeat && !this.isPhotoMode) {
+      this.toggleVehicleFlight();
     } else if (e.code === 'Tab') {
       e.preventDefault();
       if (!this.isPhotoMode) this.setWeaponWheelSlowMo(true);
@@ -835,6 +838,36 @@ export class NeoMetropolisEngine {
   public bribePolice() {
     this.audio.init();
     this.combat.bribePolice();
+    this.emitTelemetry();
+  }
+
+  public toggleVehicleFlight() {
+    this.audio.init();
+    this.combat.toggleVehicleFlight();
+    this.emitTelemetry();
+  }
+
+  public upgradeWeapon(id: WeaponId) {
+    this.audio.init();
+    this.combat.upgradeWeapon(id);
+    this.emitTelemetry();
+  }
+
+  public upgradeArmorTier() {
+    this.audio.init();
+    this.combat.upgradeArmorTier();
+    this.emitTelemetry();
+  }
+
+  public buyVehicleColor(hex: number) {
+    this.audio.init();
+    this.combat.buyVehicleColor(hex);
+    this.emitTelemetry();
+  }
+
+  public deliverVehicle(classId: VehicleClassId) {
+    this.audio.init();
+    this.combat.deliverVehicle(classId, this.walkPos);
     this.emitTelemetry();
   }
 

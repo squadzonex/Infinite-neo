@@ -141,6 +141,22 @@ export function MiniMapRadar({
         ctx.arc(bx, bz, 4.4, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
+      } else if (blip.kind === 'boss') {
+        ctx.fillStyle = '#ef4444';
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 1.6;
+        ctx.save();
+        ctx.translate(bx, bz);
+        ctx.rotate(Math.PI / 4);
+        ctx.fillRect(-5, -5, 10, 10);
+        ctx.strokeRect(-5, -5, 10, 10);
+        ctx.restore();
+      } else if (blip.kind === 'police') {
+        ctx.fillStyle = policeFlashBlue ? '#3b82f6' : '#ef4444';
+        ctx.strokeStyle = '#f8fafc';
+        ctx.lineWidth = 1;
+        ctx.fillRect(bx - 3.3, bz - 3.3, 6.6, 6.6);
+        ctx.strokeRect(bx - 3.3, bz - 3.3, 6.6, 6.6);
       } else if (blip.kind === 'briefcase') {
         ctx.fillStyle = '#facc15';
         ctx.fillRect(bx - 3.2, bz - 2.6, 6.4, 5.2);
